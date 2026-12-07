@@ -14,7 +14,9 @@ else
          style="--tm-days: @Days.Count;
         --tm-rows: @(Hours.Count * SlotsPerHour);
         --tm-slots: @SlotsPerHour;">
-        <div class="tm-heatmap @(Editable ? "" : "tm-heatmap--readonly")">
+        <div class="tm-heatmap @(Editable ? "tm-heatmap--editable" : "tm-heatmap--readonly")"
+             @onpointerup="EndPainting"
+             @onpointercancel="EndPainting">
             <div class="tm-corner"></div>
             @foreach (var day in Days)
             {
@@ -46,7 +48,9 @@ else
                             <button type="button"
                                     class="tm-cell @GetMyClass(status)"
                                     title="@GetMyTooltip(cell, status)"
-                                    @onclick="@(() => OnCellClick.InvokeAsync(cell.Id))">
+                                    @onpointerdown="@(args => BeginPaintingAsync(cell.Id, args))"
+                                    @onpointerenter="@(() => PaintCellAsync(cell.Id))"
+                                    @onclick="@(() => HandleCellClick(cell.Id))">
                             </button>
                         }
                         else
@@ -54,6 +58,19 @@ else
                             var summary = GetSummary(cell.Id);
                             <div class="tm-cell @GetAggregateClass(summary)"
                                  title="@GetAggregateTooltip(cell, summary)">
+                                @if (summary.Available > 0 && summary.IfNeeded > 0)
+                                {
+                                    <span class="tm-cell-count tm-cell-count--available">@summary.Available</span>
+                                    <span class="tm-cell-count tm-cell-count--if-needed">@summary.IfNeeded</span>
+                                }
+                                else if (summary.Available > 0)
+                                {
+                                    <span class="tm-cell-count">@summary.Available</span>
+                                }
+                                else if (summary.IfNeeded > 0)
+                                {
+                                    <span class="tm-cell-count tm-cell-count--if-needed">@summary.IfNeeded</span>
+                                }
                             </div>
                         }
                     }
@@ -61,7 +78,7 @@ else
             }
 
             <div class="tm-end-strip"></div>
-            <div class="tm-end-label">@(Hours[^1] + 1).ToString("00")</div>
+            <div class="tm-end-label">@EndHourLabel</div>
         </div>
     </div>
 }
@@ -77,6 +94,7 @@ else
     public IReadOnlyDictionary<Guid, AvailabilityStatus> MyStatuses { get; set; }
         = new Dictionary<Guid, AvailabilityStatus>();
     [Parameter] public EventCallback<Guid> OnCellClick { get; set; }
+    [Parameter] public EventCallback<(Guid CellId, AvailabilityStatus? Status)> OnCellPaint { get; set; }
 
     private static readonly CultureInfo RussianCulture = CultureInfo.GetCultureInfo("ru-RU");
 
@@ -85,8 +103,15 @@ else
     private readonly Dictionary<(DateOnly Date, int Hour, int Slot), GridCell> cellLookup = new();
     private IReadOnlyList<DayInfo> Days { get; set; } = [];
     private IReadOnlyList<int> Hours { get; set; } = [];
+    private bool isPainting;
+    private bool suppressNextClick;
+    private AvailabilityStatus? paintingStatus;
+    private Guid? lastPaintedCell;
 
     private int SlotsPerHour => 60 / Math.Max(1, Meeting.GridStepMinutes);
+    private string EndHourLabel => Hours.Count == 0
+        ? ""
+        : (Hours[^1] + 1).ToString("00", CultureInfo.InvariantCulture);
 
     private TimeZoneInfo TimeZone =>
         TimeZoneInfo.FindSystemTimeZoneById(
@@ -137,6 +162,62 @@ else
     private AvailabilityStatus? GetMyStatus(Guid cellId) =>
         MyStatuses.TryGetValue(cellId, out var s) ? s : null;
 
+    private async Task BeginPaintingAsync(Guid cellId, PointerEventArgs args)
+    {
+        if (!Editable || args.Button != 0)
+            return;
+
+        isPainting = true;
+        paintingStatus = GetNextStatus(GetMyStatus(cellId));
+        lastPaintedCell = null;
+        await PaintCellAsync(cellId);
+    }
+
+    private async Task PaintCellAsync(Guid cellId)
+    {
+        if (!isPainting || lastPaintedCell == cellId)
+            return;
+
+        lastPaintedCell = cellId;
+        if (OnCellPaint.HasDelegate)
+        {
+            await OnCellPaint.InvokeAsync((cellId, paintingStatus));
+        }
+        else
+        {
+            await OnCellClick.InvokeAsync(cellId);
+        }
+    }
+
+    private void EndPainting(PointerEventArgs _)
+    {
+        if (!isPainting)
+            return;
+
+        isPainting = false;
+        paintingStatus = null;
+        lastPaintedCell = null;
+        suppressNextClick = true;
+    }
+
+    private Task HandleCellClick(Guid cellId)
+    {
+        if (suppressNextClick)
+        {
+            suppressNextClick = false;
+            return Task.CompletedTask;
+        }
+
+        return OnCellClick.InvokeAsync(cellId);
+    }
+
+    private static AvailabilityStatus? GetNextStatus(AvailabilityStatus? status) => status switch
+    {
+        null => AvailabilityStatus.Available,
+        AvailabilityStatus.Available => AvailabilityStatus.IfNeeded,
+        _ => null
+    };
+
     private CellSummary GetSummary(Guid cellId)
     {
         var available = 0;
@@ -145,6 +226,8 @@ else
 
         foreach (var p in Meeting.Participants)
         {
+            if (!p.HasNoSuitableTime && p.Availabilities.Count == 0)
+                continue;
             if (p.HasNoSuitableTime) { cannot++; continue; }
 
             var status = p.Availabilities.FirstOrDefault(x => x.GridCellId == cellId)?.Status;
@@ -177,10 +260,9 @@ else
         if (s.IfNeeded > 0 && s.Available > 0) return "tm-cell-mixed";
         if (s.IfNeeded > 0) return "tm-cell-if-needed";
 
-        var ratio = s.Total == 0 ? 0d : (double)s.Available / s.Total;
-        if (ratio <= 0.25) return "tm-cell-avail-1";
-        if (ratio <= 0.50) return "tm-cell-avail-2";
-        if (ratio <= 0.75) return "tm-cell-avail-3";
+        if (s.Available <= s.Total - 3) return "tm-cell-avail-1";
+        if (s.Available == s.Total - 2) return "tm-cell-avail-2";
+        if (s.Available == s.Total - 1) return "tm-cell-avail-3";
         return "tm-cell-avail-4";
     }
 

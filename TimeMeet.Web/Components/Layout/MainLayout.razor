@@ -53,7 +53,7 @@
                        aria-label="Переключить тему"
                        OnClick="ToggleTheme" />
     </MudAppBar>
-    <MudMainContent Class="pa-4">
+    <MudMainContent Class="@(isDarkMode ? "pa-4 tm-theme-dark" : "pa-4")">
         @Body
     </MudMainContent>
 </MudLayout>

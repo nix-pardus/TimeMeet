@@ -1,4 +1,5 @@
 ﻿@page "/heatmap-demo"
+@using System.Globalization
 @using TimeMeet.Domain.Entities
 @using TimeMeet.Domain.Enums
 @using TimeMeet.Web.Components.Shared
@@ -11,18 +12,81 @@
         <span class="tm-tag">отладка: новая тепловая карта</span>
     </header>
 
+    <section class="tm-card tm-settings">
+        <div class="tm-card-head">
+            <h2>Настройки сетки</h2>
+            <span class="tm-hint">Изменения применяются сразу</span>
+        </div>
+        <div class="tm-settings-grid">
+            <label class="tm-setting">
+                <span>Дата начала</span>
+                <input type="date" @bind="startDate" @bind:format="yyyy-MM-dd" @bind:after="UpdateGrid" />
+            </label>
+            <label class="tm-setting">
+                <span>Дата окончания</span>
+                <input type="date" @bind="endDate" @bind:format="yyyy-MM-dd" @bind:after="UpdateGrid" max="@MaxEndDate" />
+            </label>
+            <label class="tm-setting">
+                <span>Время начала</span>
+                <select @bind="startHour" @bind:after="UpdateGrid">
+                    @for (var hour = 0; hour < 24; hour++)
+                    {
+                        <option value="@hour">@FormatHour(hour)</option>
+                    }
+                </select>
+            </label>
+            <label class="tm-setting">
+                <span>Время окончания</span>
+                <select @bind="endHour" @bind:after="UpdateGrid">
+                    @for (var hour = 1; hour <= 24; hour++)
+                    {
+                        <option value="@hour">@FormatHour(hour)</option>
+                    }
+                </select>
+            </label>
+            <label class="tm-setting">
+                <span>Шаг сетки</span>
+                <select @bind="stepMinutes" @bind:after="UpdateGrid">
+                    <option value="15">15 минут</option>
+                    <option value="30">30 минут</option>
+                    <option value="60">60 минут</option>
+                </select>
+            </label>
+        </div>
+        <div class="tm-test-participants">
+            <label class="tm-setting tm-active-participant">
+                <span>Заполнять сетку от имени</span>
+                <select @bind="selectedParticipantId" @bind:after="SelectParticipant">
+                    <option value="">Я</option>
+                    @foreach (var participant in demoMeeting.Participants)
+                    {
+                        <option value="@participant.Id">@participant.DisplayName</option>
+                    }
+                </select>
+            </label>
+            <button type="button" class="tm-add-participant" @onclick="AddTestParticipant">
+                Добавить тестового участника
+            </button>
+            <span class="tm-hint">Тестовых участников: @demoMeeting.Participants.Count</span>
+        </div>
+        @if (!string.IsNullOrWhiteSpace(settingsError))
+        {
+            <p class="tm-settings-error">@settingsError</p>
+        }
+    </section>
+
     <div class="tm-heatmaps">
         <section class="tm-card">
             <div class="tm-card-head">
-                <h2>Моя доступность</h2>
-                <span class="tm-hint">Клик: не отмечено → свободен → если нужно</span>
+                <h2>@ActiveHeatmapTitle</h2>
+                <span class="tm-hint">Клик или рисование: не отмечено → свободен → если нужно</span>
             </div>
             <HeatmapView Meeting="demoMeeting"
                          Editable="true"
                          DisplayTimeZone="@demoMeeting.TimeZone"
-                         HasVoted="myStatuses.Count > 0"
-                         MyStatuses="myStatuses"
-                         OnCellClick="OnCellClick" />
+                         MyStatuses="activeStatuses"
+                         OnCellClick="OnCellClick"
+                         OnCellPaint="OnCellPaint" />
             <div class="tm-legend">
                 <span><i class="sw sw-avail"></i>Свободен</span>
                 <span><i class="sw sw-if-needed"></i>Если нужно</span>
@@ -33,7 +97,7 @@
         <section class="tm-card">
             <div class="tm-card-head">
                 <h2>Показать всех</h2>
-                <span class="tm-hint">3 участника + вы</span>
+                <span class="tm-hint">@VotesSummary</span>
             </div>
             <HeatmapView Meeting="demoMeeting"
                          Editable="false"
@@ -52,25 +116,187 @@
 @code {
     private Meeting demoMeeting = null!;
     private readonly Dictionary<Guid, AvailabilityStatus> myStatuses = new();
+    private Dictionary<Guid, AvailabilityStatus> activeStatuses = [];
+    private string selectedParticipantId = "";
+    private DateTime startDate = new(2026, 10, 12);
+    private DateTime endDate = new(2026, 10, 16);
+    private int startHour = 8;
+    private int endHour = 23;
+    private int stepMinutes = 30;
+    private string? settingsError;
+    private string MaxEndDate => startDate.AddMonths(1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    private Participant? SelectedTestParticipant =>
+        Guid.TryParse(selectedParticipantId, out var participantId)
+            ? demoMeeting.Participants.FirstOrDefault(p => p.Id == participantId)
+            : null;
+
+    private string ActiveHeatmapTitle => SelectedTestParticipant is null
+        ? "Моя доступность"
+        : $"Доступность: {SelectedTestParticipant.DisplayName}";
+
+    private string VotesSummary
+    {
+        get
+        {
+            var count = demoMeeting.Participants.Count(p => p.HasNoSuitableTime || p.Availabilities.Count > 0)
+                + (myStatuses.Count > 0 ? 1 : 0);
+            if (count == 0)
+                return "Пока нет голосов";
+
+            var peopleWord = count % 10 == 1 && count % 100 != 11
+                ? "человек"
+                : count % 10 is >= 2 and <= 4 && count % 100 is not (>= 12 and <= 14)
+                    ? "человека"
+                    : "человек";
+            return $"Проголосовали {count} {peopleWord}";
+        }
+    }
 
     protected override void OnInitialized()
     {
-        demoMeeting = DemoMeetingFactory.Create();
+        demoMeeting = DemoMeetingFactory.Create(
+            DateOnly.FromDateTime(startDate),
+            DateOnly.FromDateTime(endDate),
+            startHour,
+            endHour,
+            stepMinutes);
+        activeStatuses = myStatuses;
     }
+
+    private void UpdateGrid()
+    {
+        var gridStartDate = DateOnly.FromDateTime(startDate);
+        var gridEndDate = DateOnly.FromDateTime(endDate);
+
+        if (gridEndDate < gridStartDate)
+        {
+            settingsError = "Дата окончания не может быть раньше даты начала.";
+            return;
+        }
+
+        if (gridEndDate > gridStartDate.AddMonths(1))
+        {
+            settingsError = "Интервал дат не может превышать один месяц.";
+            return;
+        }
+
+        if (startHour >= endHour)
+        {
+            settingsError = "Время окончания должно быть позже времени начала.";
+            return;
+        }
+
+        if (stepMinutes is not (15 or 30 or 60))
+        {
+            settingsError = "Выберите шаг сетки 15, 30 или 60 минут.";
+            return;
+        }
+
+        var hasChanges = demoMeeting.GridStartDate != gridStartDate
+            || demoMeeting.GridEndDate != gridEndDate
+            || demoMeeting.GridStepMinutes != stepMinutes
+            || demoMeeting.GridCells.FirstOrDefault()?.StartTime.Hour != startHour
+            || demoMeeting.GridCells.LastOrDefault()?.EndTime.Hour != endHour % 24;
+
+        settingsError = null;
+        if (!hasChanges)
+            return;
+
+        var testParticipants = demoMeeting.Participants.ToArray();
+        demoMeeting = DemoMeetingFactory.Create(gridStartDate, gridEndDate, startHour, endHour, stepMinutes);
+        foreach (var participant in testParticipants)
+        {
+            participant.MeetingId = demoMeeting.Id;
+            participant.Meeting = demoMeeting;
+            participant.Availabilities.Clear();
+            demoMeeting.Participants.Add(participant);
+        }
+
+        myStatuses.Clear();
+        SelectParticipant();
+    }
+
+    private void AddTestParticipant()
+    {
+        var participant = CreateTestParticipant(demoMeeting.Participants.Count + 1);
+        demoMeeting.Participants.Add(participant);
+        selectedParticipantId = participant.Id.ToString();
+        SelectParticipant();
+    }
+
+    private Participant CreateTestParticipant(int participantNumber)
+    {
+        return new Participant
+        {
+            Id = Guid.NewGuid(),
+            MeetingId = demoMeeting.Id,
+            DisplayName = $"Тестовый участник {participantNumber}",
+            TimeZone = demoMeeting.TimeZone,
+            ParticipantToken = Guid.NewGuid().ToString("N"),
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow
+        };
+    }
+
+    private void SelectParticipant()
+    {
+        var participant = SelectedTestParticipant;
+        if (participant is null)
+        {
+            activeStatuses = myStatuses;
+            return;
+        }
+
+        activeStatuses = participant.Availabilities
+            .ToDictionary(x => x.GridCellId, x => x.Status);
+    }
+
+    private void SetActiveStatus(Guid cellId, AvailabilityStatus? status)
+    {
+        if (status is null)
+            activeStatuses.Remove(cellId);
+        else
+            activeStatuses[cellId] = status.Value;
+
+        var participant = SelectedTestParticipant;
+        if (participant is null)
+            return;
+
+        var existing = participant.Availabilities.FirstOrDefault(x => x.GridCellId == cellId);
+        if (existing is not null)
+            participant.Availabilities.Remove(existing);
+
+        if (status is not null)
+        {
+            participant.Availabilities.Add(new Availability
+            {
+                Id = Guid.NewGuid(),
+                ParticipantId = participant.Id,
+                GridCellId = cellId,
+                Status = status.Value,
+                CreatedAt = DateTimeOffset.UtcNow,
+                UpdatedAt = DateTimeOffset.UtcNow
+            });
+        }
+
+        participant.UpdatedAt = DateTimeOffset.UtcNow;
+    }
+
+    private static string FormatHour(int hour) => $"{hour:00}:00";
 
     private void OnCellClick(Guid cellId)
     {
-        if (!myStatuses.TryGetValue(cellId, out var current))
-        {
-            myStatuses[cellId] = AvailabilityStatus.Available;
-        }
-        else if (current == AvailabilityStatus.Available)
-        {
-            myStatuses[cellId] = AvailabilityStatus.IfNeeded;
-        }
-        else
-        {
-            myStatuses.Remove(cellId);
-        }
+        var nextStatus = activeStatuses.TryGetValue(cellId, out var current)
+            ? current == AvailabilityStatus.Available
+                ? AvailabilityStatus.IfNeeded
+                : (AvailabilityStatus?)null
+            : AvailabilityStatus.Available;
+        SetActiveStatus(cellId, nextStatus);
+    }
+
+    private void OnCellPaint((Guid CellId, AvailabilityStatus? Status) paint)
+    {
+        SetActiveStatus(paint.CellId, paint.Status);
     }
 }

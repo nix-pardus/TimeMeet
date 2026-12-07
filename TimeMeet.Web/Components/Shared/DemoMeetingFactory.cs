@@ -9,13 +9,23 @@ namespace TimeMeet.Web.Components.Shared;
 /// </summary>
 public static class DemoMeetingFactory
 {
-    public static Meeting Create()
+    public static Meeting Create(
+        DateOnly startDate,
+        DateOnly endDate,
+        int startHour,
+        int endHour,
+        int stepMinutes)
     {
-        var startDate = new DateOnly(2026, 10, 12);
-        var endDate = new DateOnly(2026, 10, 16);
-        const int startHour = 8;
-        const int endHour = 23;
-        const int stepMinutes = 30;
+        if (endDate < startDate)
+            throw new ArgumentException("Дата окончания не может быть раньше даты начала.", nameof(endDate));
+        if (endDate > startDate.AddMonths(1))
+            throw new ArgumentException("Интервал дат не может превышать один месяц.", nameof(endDate));
+        if (startHour is < 0 or > 23)
+            throw new ArgumentOutOfRangeException(nameof(startHour));
+        if (endHour <= startHour || endHour > 24)
+            throw new ArgumentOutOfRangeException(nameof(endHour));
+        if (stepMinutes is not (15 or 30 or 60))
+            throw new ArgumentOutOfRangeException(nameof(stepMinutes));
 
         var meeting = new Meeting
         {
@@ -36,9 +46,9 @@ public static class DemoMeetingFactory
         {
             for (var h = startHour; h < endHour; h++)
             {
-                for (var s = 0; s < 60 / stepMinutes; s++)
+                for (var minute = 0; minute < 60; minute += stepMinutes)
                 {
-                    var t = date.ToDateTime(new TimeOnly(h, s * stepMinutes), DateTimeKind.Utc);
+                    var t = date.ToDateTime(new TimeOnly(h, minute), DateTimeKind.Utc);
                     meeting.GridCells.Add(new GridCell
                     {
                         Id = Guid.NewGuid(),
@@ -50,48 +60,6 @@ public static class DemoMeetingFactory
             }
         }
 
-        AddParticipant(meeting, "Иван", (d, h) => h >= 9 && h < 13 ? 1 : 0);
-        AddParticipant(meeting, "Мария", (d, h) =>
-            (d <= 2 && h >= 14 && h < 18) || (d >= 3 && h >= 10 && h < 14) ? 1 : 0);
-        AddParticipant(meeting, "Пётр", (d, h) =>
-            d == 2 && h >= 15 && h < 20 ? 2 : h >= 15 && h < 20 ? 1 : 0);
-
         return meeting;
-    }
-
-    private static void AddParticipant(Meeting meeting, string name, Func<int, int, int> pattern)
-    {
-        var participant = new Participant
-        {
-            Id = Guid.NewGuid(),
-            MeetingId = meeting.Id,
-            DisplayName = name,
-            TimeZone = meeting.TimeZone,
-            ParticipantToken = Guid.NewGuid().ToString("N"),
-            CreatedAt = DateTimeOffset.UtcNow,
-            UpdatedAt = DateTimeOffset.UtcNow
-        };
-
-        var startDay = meeting.GridStartDate.DayNumber;
-
-        foreach (var cell in meeting.GridCells)
-        {
-            var local = cell.StartTime.UtcDateTime;
-            var dayIdx = (int)(DateOnly.FromDateTime(local).DayNumber - startDay);
-            var status = pattern(dayIdx, local.Hour);
-            if (status == 0) continue;
-
-            participant.Availabilities.Add(new Availability
-            {
-                Id = Guid.NewGuid(),
-                ParticipantId = participant.Id,
-                GridCellId = cell.Id,
-                Status = status == 1 ? AvailabilityStatus.Available : AvailabilityStatus.IfNeeded,
-                CreatedAt = DateTimeOffset.UtcNow,
-                UpdatedAt = DateTimeOffset.UtcNow
-            });
-        }
-
-        meeting.Participants.Add(participant);
     }
 }
