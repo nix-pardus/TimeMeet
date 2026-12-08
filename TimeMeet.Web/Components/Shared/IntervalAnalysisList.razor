@@ -1,64 +1,110 @@
 @using System.Globalization
 @using TimeMeet.Application.Meetings
 
-<MudPaper Class="pa-4 mt-4">
-    <MudText Typo="Typo.h6">Лучшие интервалы</MudText>
+<MudPaper Class="interval-analysis pa-4 mt-4">
+    <div class="interval-analysis-header">
+        <div>
+            <MudText Typo="Typo.h6">Лучшие интервалы</MudText>
+            @if (Items.Count > 0)
+            {
+                <MudText Typo="Typo.body2" Color="Color.Secondary">Выберите подходящее время для встречи</MudText>
+            }
+        </div>
+        @if (Items.Count > 0)
+        {
+            <span class="interval-count">@Items.Count @(Plural(Items.Count, "вариант", "варианта", "вариантов"))</span>
+        }
+    </div>
+
     @if (Items.Count == 0)
     {
-        <MudText Color="Color.Secondary" Class="mt-2">@(HasVoted ? "Никто из проголосовавших не может участвовать ни в какое время." : "Пока никто не отметил доступность. Результаты появятся, когда кто-то проголосует.")</MudText>
+        <div class="interval-empty">
+            <MudIcon Icon="@Icons.Material.Rounded.EventAvailable" Size="Size.Large" Color="Color.Secondary" />
+            <MudText Color="Color.Secondary">@(HasVoted ? "Никто из проголосовавших не может участвовать ни в какое время." : "Пока никто не отметил доступность. Результаты появятся, когда кто-то проголосует.")</MudText>
+        </div>
     }
     else
     {
-        <table class="mud-table-root mt-2">
-            <thead>
-                <tr>
-                    <th>Начало</th>
-                    <th>Окончание</th>
-                    <th>Продолжительность</th>
-                    <th>Доступность</th>
-                </tr>
-            </thead>
-            <tbody>
-                @foreach (var item in Items.Where(x => x.IsCommonAvailability))
-                {
-                    <tr @onclick="@(() => Select(item))" style="cursor:pointer">
-                        <td>@Format(item.StartTime)</td>
-                        <td>@Format(item.EndTime)</td>
-                        <td>@FormatDuration(item.Duration)</td>
-                        <td>@FormatAvailability(item)</td>
-                    </tr>
-                }
-                @if (Items.Any(x => x.IsCommonAvailability) && Items.Any(x => !x.IsCommonAvailability))
-                {
-                    <tr><td colspan="4"><b>Альтернативные интервалы</b></td></tr>
-                }
-                @foreach (var item in Items.Where(x => !x.IsCommonAvailability))
-                {
-                    <tr @onclick="@(() => Select(item))" style="cursor:pointer">
-                        <td>@Format(item.StartTime)</td>
-                        <td>@Format(item.EndTime)</td>
-                        <td>@FormatDuration(item.Duration)</td>
-                        <td>@FormatAvailability(item)</td>
-                    </tr>
-                }
-            </tbody>
-        </table>
-        @if (selected is not null)
+        var commonItems = Items.Where(x => x.IsCommonAvailability).ToArray();
+        var alternativeItems = Items.Where(x => !x.IsCommonAvailability).ToArray();
+
+        @if (commonItems.Length > 0)
         {
-            <MudPaper Class="pa-4 mt-3" Outlined="true">
-                <MudText Typo="Typo.subtitle1">@Format(selected.StartTime) — @Format(selected.EndTime)</MudText>
-                @foreach (var group in selected.ParticipantBreakdown.GroupBy(x => x.Name))
+            <div class="interval-group-title">
+                <span class="interval-group-dot interval-group-dot--best"></span>
+                <span>Наилучшие варианты</span>
+            </div>
+            <div class="interval-card-grid">
+                @foreach (var item in commonItems)
                 {
-                    <MudText Class="mt-2"><b>@group.Key:</b> @string.Join(", ", group.Select(FormatSegment))</MudText>
+                    <div class="interval-card-wrap">
+                        <button type="button"
+                                class="interval-card @(selected == item ? "interval-card--selected" : "")"
+                                aria-expanded="@(selected == item)"
+                                @onclick="@(() => Toggle(item))">
+                            <div class="interval-card-top">
+                                <span class="interval-rank">@((Array.IndexOf(commonItems, item) + 1))</span>
+                                @if (item.CannotCount == 0)
+                                {
+                                    <span class="interval-badge interval-badge--best">Все доступны</span>
+                                }
+                                else
+                                {
+                                    <span class="interval-badge interval-badge--available">@FormatAvailability(item)</span>
+                                }
+                            </div>
+                            <div class="interval-date">@FormatDate(item.StartTime)</div>
+                            <div class="interval-time">@FormatTime(item.StartTime)–@FormatTime(item.EndTime)</div>
+                            <div class="interval-card-meta">
+                                <MudIcon Icon="@Icons.Material.Rounded.Schedule" Size="Size.Small" />
+                                <span>@FormatDuration(item.Duration)</span>
+                                <span class="interval-expand-label">@(selected == item ? "Свернуть" : "Развернуть")</span>
+                            </div>
+                        </button>
+                        @if (selected == item)
+                        {
+                            @RenderParticipantDetails(item)
+                        }
+                    </div>
                 }
-                @if (ShowCloseButton)
-                {
-                    <MudButton Class="mt-3" Variant="Variant.Filled" Color="Color.Success" OnClick="CloseSelected">
-                        Закрыть встречу с этим интервалом
-                    </MudButton>
-                }
-            </MudPaper>
+            </div>
         }
+
+        @if (alternativeItems.Length > 0)
+        {
+            <div class="interval-group-title interval-group-title--alternative">
+                <span class="interval-group-dot"></span>
+                <span>Альтернативные интервалы</span>
+            </div>
+            <div class="interval-card-grid">
+                @foreach (var item in alternativeItems)
+                {
+                    <div class="interval-card-wrap">
+                        <button type="button"
+                                class="interval-card @(selected == item ? "interval-card--selected" : "")"
+                                aria-expanded="@(selected == item)"
+                                @onclick="@(() => Toggle(item))">
+                            <div class="interval-card-top">
+                                <span class="interval-rank interval-rank--alternative">@((Array.IndexOf(alternativeItems, item) + 1))</span>
+                                <span class="interval-badge interval-badge--available">@FormatAvailability(item)</span>
+                            </div>
+                            <div class="interval-date">@FormatDate(item.StartTime)</div>
+                            <div class="interval-time">@FormatTime(item.StartTime)–@FormatTime(item.EndTime)</div>
+                            <div class="interval-card-meta">
+                                <MudIcon Icon="@Icons.Material.Rounded.Schedule" Size="Size.Small" />
+                                <span>@FormatDuration(item.Duration)</span>
+                                <span class="interval-expand-label">@(selected == item ? "Свернуть" : "Развернуть")</span>
+                            </div>
+                        </button>
+                        @if (selected == item)
+                        {
+                            @RenderParticipantDetails(item)
+                        }
+                    </div>
+                }
+            </div>
+        }
+
     }
 </MudPaper>
 
@@ -69,9 +115,39 @@
     [Parameter] public EventCallback<IntervalAnalysis> OnClose { get; set; }
     private IntervalAnalysis? selected;
 
-    private void Select(IntervalAnalysis value) => selected = value;
+    private RenderFragment RenderParticipantDetails(IntervalAnalysis value) => @<div class="interval-selection">
+        <div class="interval-selection-head">
+            <span class="interval-selection-title">Отметки участников</span>
+            @if (ShowCloseButton)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Success" Size="Size.Small" OnClick="CloseSelected">
+                    Закрыть встречу
+                </MudButton>
+            }
+        </div>
+        <div class="interval-participants">
+            @foreach (var group in value.ParticipantBreakdown.GroupBy(x => x.Name))
+            {
+                var segments = group.ToArray();
+                var worstStatus = segments.Any(x => x.Status == "Cannot")
+                    ? "Cannot"
+                    : segments.Any(x => x.Status == "IfNeeded") ? "IfNeeded" : "Available";
+                <div class="interval-participant">
+                    <div class="interval-participant-main">
+                        <span class="interval-participant-name">@group.Key</span>
+                        <span class="interval-status interval-status--@worstStatus.ToLowerInvariant()">@Status(worstStatus)</span>
+                    </div>
+                    <span class="interval-participant-segments">@string.Join(" · ", segments.Select(FormatSegment))</span>
+                </div>
+            }
+        </div>
+    </div>;
+
+    private void Toggle(IntervalAnalysis value) => selected = selected == value ? null : value;
     private Task CloseSelected() => selected is null ? Task.CompletedTask : OnClose.InvokeAsync(selected);
     private static string Format(DateTimeOffset value) => value.ToLocalTime().ToString("dd.MM.yyyy HH:mm", CultureInfo.GetCultureInfo("ru-RU"));
+    private static string FormatDate(DateTimeOffset value) => value.ToLocalTime().ToString("dd MMMM yyyy", CultureInfo.GetCultureInfo("ru-RU"));
+    private static string FormatTime(DateTimeOffset value) => value.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture);
     private static string FormatDuration(TimeSpan value)
     {
         var parts = new List<string>();

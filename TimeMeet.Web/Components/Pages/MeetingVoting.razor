@@ -83,18 +83,6 @@
             </MudButton>
         }
         <div class="heatmap-toolbar">
-            <div class="heatmap-view-switcher" role="group" aria-label="Режим отображения">
-                <MudButton Variant="@(showAll ? Variant.Outlined : Variant.Filled)"
-                           Color="Color.Primary"
-                           OnClick="@(() => showAll = false)">
-                    Моя доступность
-                </MudButton>
-                <MudButton Variant="@(showAll ? Variant.Filled : Variant.Outlined)"
-                           Color="Color.Primary"
-                           OnClick="@(() => showAll = true)">
-                    Показать всех
-                </MudButton>
-            </div>
             @if (canEdit)
             {
                 <MudCheckBox T="bool"
@@ -104,98 +92,59 @@
             }
         </div>
 
-        @if (!canEdit && !showAll)
+        @if (!canEdit)
         {
             <MudAlert Severity="Severity.Info" Class="mb-4">Новые отметки недоступны: голосование закрыто.</MudAlert>
         }
 
-        @if (showAll && !hasVotedParticipants)
-        {
-            <MudAlert Severity="Severity.Info" Class="mb-4">
-                Пока никто не отметил доступность. Поделитесь ссылкой с участниками.
-            </MudAlert>
-        }
+        <MudPaper Class="pa-4 mt-4">
+            <MudText Typo="Typo.h6" Class="mb-4">Новая тепловая карта</MudText>
+            <div class="tm-heatmaps">
+                <section class="tm-card">
+                    <div class="tm-card-head">
+                        <h2>Моя доступность</h2>
+                        <span class="tm-hint">Клик или рисование: не отмечено → свободен → если нужно</span>
+                    </div>
+                    <HeatmapView Meeting="meeting"
+                                 Editable="@canEdit"
+                                 DisplayTimeZone="@participant.TimeZone"
+                                 MyStatuses="statuses"
+                                 OnCellClick="CycleStatusAsync"
+                                 OnCellPaint="OnNewHeatmapPaint" />
+                    <div class="tm-legend">
+                        <span><i class="sw sw-avail"></i>Свободен</span>
+                        <span><i class="sw sw-if-needed"></i>Если нужно</span>
+                        <span><i class="sw sw-unmarked"></i>Не отмечено</span>
+                    </div>
+                </section>
 
-        <MudPaper Class="pa-4">
-            <MudText Typo="Typo.h6">Свободная сетка</MudText>
-            <MudText Typo="Typo.body2" Color="Color.Secondary" Class="mb-4">
-                @(showAll ? "Агрегированная доступность участников." : "Нажимайте на ячейку или проведите по сетке: свободен → если нужно → не отмечено.")
-            </MudText>
-            <div class="heatmap-scroll">
-                <div class="heatmap-layout" style="--heatmap-columns: @heatmapDates.Count">
-                    <div class="heatmap-time-axis">
-                        <div class="heatmap-corner">Время</div>
-                        @foreach (var hour in hours)
-                        {
-                            <div class="heatmap-hour-label"><span>@($"{hour:00}:00")</span></div>
-                        }
+                <section class="tm-card">
+                    <div class="tm-card-head">
+                        <h2>Показать всех</h2>
+                        <span class="tm-hint">@VotesSummary</span>
                     </div>
-                    <div class="heatmap-days-area">
-                        <div class="heatmap-date-headers">
-                            @foreach (var date in heatmapDates)
-                            {
-                                <div class="heatmap-date-header">@FormatDateHeader(date)</div>
-                            }
-                        </div>
-                        <div class="heatmap-body" @onpointerup="EndPainting" @onpointercancel="EndPainting">
-                            @foreach (var hour in hours)
-                            {
-                                @foreach (var date in heatmapDates)
-                                {
-                                    var cells = GetCells(date, hour);
-                                    <div class="heatmap-cell-group" style="--heatmap-cell-count: @Math.Max(cells.Count, 1)">
-                                        @if (cells.Count == 0)
-                                        {
-                                            <span class="heatmap-cell-empty-slot">—</span>
-                                        }
-                                        else
-                                        {
-                                            @foreach (var cell in cells)
-                                            {
-                                                var summary = GetSummary(cell);
-                                                @if (showAll)
-                                                {
-                                                    <div class="heatmap-cell @GetAggregateClass(summary)"
-                                                         title="@GetTooltip(cell, summary)"
-                                                         aria-label="@GetTooltip(cell, summary)">
-                                                        <span>@summary.AvailableCount</span>
-                                                    </div>
-                                                }
-                                                else
-                                                {
-                                                    <button type="button"
-                                                            class="heatmap-cell @GetOwnCellClass(cell.Id)"
-                                                            title="@GetOwnTooltip(cell)"
-                                                            aria-label="@GetOwnTooltip(cell)"
-                                                            disabled="@(!canEdit || isSaving)"
-                                                            @onpointerdown="@(args => BeginPaintingAsync(cell.Id, args))"
-                                                            @onpointerenter="@(() => PaintCell(cell.Id))"
-                                                            @onclick="@(() => CycleStatusAsync(cell.Id))">
-                                                        <span>@GetStatusShort(GetStatus(cell.Id))</span>
-                                                    </button>
-                                                }
-                                            }
-                                        }
-                                    </div>
-                                }
-                            }
-                        </div>
+                    <HeatmapView Meeting="meeting"
+                                 Editable="false"
+                                 DisplayTimeZone="@participant.TimeZone"
+                                 HasVoted="false"
+                                 MyStatuses="statuses" />
+                    <div class="tm-legend">
+                        <span><i class="sw sw-avail"></i>Свободен</span>
+                        <span><i class="sw sw-if-needed"></i>Если нужно</span>
+                        <span><i class="sw sw-mixed"></i>Смешанный</span>
                     </div>
-                </div>
+                </section>
             </div>
-            <div class="heatmap-legend">
-                <span><i class="legend-swatch heatmap-cell-available-4"></i>Свободен</span>
-                <span><i class="legend-swatch heatmap-cell-if-needed"></i>Если нужно</span>
-                <span><i class="legend-swatch heatmap-cell-unmarked"></i>Не отмечено</span>
+            <div class="heatmap-save-status" aria-live="polite">
+                @if (isSaving)
+                {
+                    <MudText Typo="Typo.caption">Сохранение…</MudText>
+                }
+                else if (hasSavedChanges)
+                {
+                    <MudText Typo="Typo.caption" Color="Color.Success">Сохранено</MudText>
+                }
             </div>
-            @if (isSaving)
-            {
-                <MudText Typo="Typo.caption">Сохранение…</MudText>
-            }
-            else if (hasSavedChanges)
-            {
-                <MudText Typo="Typo.caption" Color="Color.Success">Сохранено</MudText>
-            }
         </MudPaper>
     }
 
@@ -208,8 +157,6 @@
 
     @code {
     [Parameter] public string ShortCode { get; set; } = string.Empty;
-    private static readonly CultureInfo RussianCulture = CultureInfo.GetCultureInfo("ru-RU");
-    private static readonly int[] hours = Enumerable.Range(0, 24).ToArray();
     private Meeting? meeting;
     private Participant? participant;
     private readonly ParticipantModel participantModel = new();
@@ -219,11 +166,6 @@
     private bool isSaving;
     private bool hasSavedChanges;
     private bool timeZoneInitialized;
-    private bool showAll;
-    private bool isPainting;
-    private bool suppressNextClick;
-    private AvailabilityStatus? paintingStatus;
-    private Guid? lastPaintedCell;
     private string? errorMessage;
     private string? participantError;
     private IReadOnlyCollection<IntervalAnalysis> intervals = [];
@@ -231,14 +173,38 @@
     private bool canEdit => meeting is not null && meeting.Status == MeetingStatus.Active && IsCurrentPhaseOpen();
     private string ManagementUrl => MeetingNavigation.GetManagementPath(ShortCode);
     private string RestoreUrl => $"/m/{Uri.EscapeDataString(ShortCode)}/restore";
-    private IReadOnlyList<DateOnly> heatmapDates => meeting is null
-        ? []
-        : meeting.GridCells
-            .Select(x => DateOnly.FromDateTime(ToParticipantTime(x.StartTime).DateTime))
-            .Distinct()
-            .OrderBy(x => x)
-            .ToArray();
-    private bool hasVotedParticipants => meeting?.Participants.Any(HasVoted) == true;
+    private bool hasVotedParticipants => VotedParticipantsCount > 0;
+
+    private int VotedParticipantsCount
+    {
+        get
+        {
+            if (meeting is null)
+                return 0;
+
+            var count = meeting.Participants.Count(HasVoted);
+            var currentParticipantCountsLocally = participant is not null
+                && !meeting.Participants.Any(p => p.Id == participant.Id && HasVoted(p))
+                && (participant.HasNoSuitableTime || statuses.Count > 0);
+
+            return count + (currentParticipantCountsLocally ? 1 : 0);
+        }
+    }
+
+    private string VotesSummary
+    {
+        get
+        {
+            var count = VotedParticipantsCount;
+            var peopleWord = count % 10 == 1 && count % 100 != 11
+                ? "человек"
+                : count % 10 is >= 2 and <= 4 && count % 100 is not (>= 12 and <= 14)
+                    ? "человека"
+                    : "человек";
+            return $"Проголосовали {count} {peopleWord}";
+        }
+    }
+
     private bool IsCurrentPhaseOpen() => meeting!.Status == MeetingStatus.Active;
 
     protected override async Task OnInitializedAsync()
@@ -312,50 +278,10 @@
         if (!canEdit || participant is null)
             return;
 
-        if (suppressNextClick)
-        {
-            suppressNextClick = false;
-            return;
-        }
-
         if (participant.HasNoSuitableTime)
             await SetNoSuitableTimeAsync(false);
 
         SetStatus(id, GetNextStatus(GetStatus(id)));
-    }
-
-    private async Task BeginPaintingAsync(Guid id, PointerEventArgs args)
-    {
-        if (!canEdit || participant is null || isSaving || args.Button != 0)
-            return;
-
-        if (participant.HasNoSuitableTime)
-            await SetNoSuitableTimeAsync(false);
-
-        isPainting = true;
-        paintingStatus = GetNextStatus(GetStatus(id));
-        lastPaintedCell = null;
-        PaintCell(id);
-    }
-
-    private void PaintCell(Guid id)
-    {
-        if (!isPainting || lastPaintedCell == id)
-            return;
-
-        SetStatus(id, paintingStatus);
-        lastPaintedCell = id;
-    }
-
-    private void EndPainting()
-    {
-        if (!isPainting)
-            return;
-
-        isPainting = false;
-        paintingStatus = null;
-        lastPaintedCell = null;
-        suppressNextClick = true;
     }
 
     private void SetStatus(Guid id, AvailabilityStatus? status)
@@ -365,8 +291,38 @@
         else
             statuses[id] = status.Value;
 
-        hasSavedChanges = false;
+        SyncParticipantAvailability(id, status);
         _ = ScheduleSaveAsync();
+    }
+
+    private void OnNewHeatmapPaint((Guid CellId, AvailabilityStatus? Status) paint)
+    {
+        SetStatus(paint.CellId, paint.Status);
+    }
+
+    private void SyncParticipantAvailability(Guid cellId, AvailabilityStatus? status)
+    {
+        if (participant is null)
+            return;
+
+        var existing = participant.Availabilities.FirstOrDefault(x => x.GridCellId == cellId);
+        if (existing is not null)
+            participant.Availabilities.Remove(existing);
+
+        if (status is not null)
+        {
+            participant.Availabilities.Add(new Availability
+            {
+                Id = existing?.Id ?? Guid.NewGuid(),
+                ParticipantId = participant.Id,
+                GridCellId = cellId,
+                Status = status.Value,
+                CreatedAt = existing?.CreatedAt ?? DateTimeOffset.UtcNow,
+                UpdatedAt = DateTimeOffset.UtcNow
+            });
+        }
+
+        participant.UpdatedAt = DateTimeOffset.UtcNow;
     }
 
     private static AvailabilityStatus? GetNextStatus(AvailabilityStatus? value) => value switch
@@ -386,6 +342,8 @@
             await MeetingService.SetNoSuitableTimeAsync(ShortCode, participant.ParticipantToken, value);
             participant.HasNoSuitableTime = value;
             statuses.Clear();
+            if (value)
+                participant.Availabilities.Clear();
             await LoadAnalysisAsync();
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or UnauthorizedAccessException)
@@ -434,21 +392,6 @@
     private TimeZoneInfo ParticipantTimeZone =>
         TimeZoneInfo.FindSystemTimeZoneById(participant?.TimeZone ?? participantModel.TimeZone);
 
-    private DateTimeOffset ToParticipantTime(DateTimeOffset value) =>
-        TimeZoneInfo.ConvertTime(value, ParticipantTimeZone);
-
-    private IReadOnlyList<GridCell> GetCells(DateOnly date, int hour) =>
-        meeting?.GridCells
-            .Where(x =>
-            {
-                var local = ToParticipantTime(x.StartTime);
-                return DateOnly.FromDateTime(local.DateTime) == date && local.Hour == hour;
-            })
-            .OrderBy(x => x.StartTime).ToArray() ?? [];
-
-    private string FormatDateHeader(DateOnly date) =>
-        date.ToDateTime(TimeOnly.MinValue).ToString("d MMMM", RussianCulture);
-
     private string GetTimeZoneOffset()
     {
         var offset = ParticipantTimeZone.GetUtcOffset(DateTimeOffset.UtcNow);
@@ -456,100 +399,8 @@
         return $"UTC{sign}{value.Hours + (value.Minutes == 0 ? "" : $":{value.Minutes:00}")}";
     }
 
-    private string GetOwnCellClass(Guid id) =>
-        GetStatus(id) switch
-        {
-            AvailabilityStatus.Available => "heatmap-cell-available-4",
-            AvailabilityStatus.IfNeeded => "heatmap-cell-if-needed",
-            _ => "heatmap-cell-unmarked"
-        };
-
-    private static string GetStatusShort(AvailabilityStatus? value) =>
-        value switch
-        {
-            AvailabilityStatus.Available => "✓",
-            AvailabilityStatus.IfNeeded => "?",
-            _ => ""
-        };
-
     private static bool HasVoted(Participant value) =>
         value.HasNoSuitableTime || value.Availabilities.Count > 0;
-
-    private static AvailabilityStatus? GetParticipantStatus(Participant value, Guid cellId) =>
-        value.Availabilities.FirstOrDefault(x => x.GridCellId == cellId)?.Status;
-
-    private CellSummary GetSummary(GridCell cell)
-    {
-        var voted = meeting?.Participants.Where(HasVoted).ToArray() ?? [];
-
-        var available = voted
-            .Where(x => GetParticipantStatus(x, cell.Id) == AvailabilityStatus.Available)
-            .Select(x => x.DisplayName)
-            .ToArray();
-
-        var ifNeeded = voted
-            .Where(x => GetParticipantStatus(x, cell.Id) == AvailabilityStatus.IfNeeded)
-            .Select(x => x.DisplayName)
-            .ToArray();
-
-        var cannot = voted
-            .Where(x => x.HasNoSuitableTime || GetParticipantStatus(x, cell.Id) is null)
-            .Select(x => x.DisplayName)
-            .ToArray();
-
-        return new CellSummary(available, ifNeeded, cannot, voted.Length);
-    }
-
-    private static string GetAggregateClass(CellSummary summary)
-    {
-        if (summary.IfNeededCount > 0 && summary.AvailableCount > 0)
-            return "heatmap-cell-mixed";
-
-        if (summary.IfNeededCount > 0)
-            return "heatmap-cell-if-needed";
-
-        if (summary.AvailableCount == 0)
-            return "heatmap-cell-unmarked";
-
-        var level = summary.VotedCount == 0 ? 0 : (int)Math.Ceiling(summary.AvailableCount * 4d / summary.VotedCount);
-
-        return $"heatmap-cell-available-{Math.Clamp(level, 1, 4)}";
-    }
-
-    private string GetOwnTooltip(GridCell cell) =>
-        $"{FormatTimeRange(cell)} — {GetStatusText(GetStatus(cell.Id))}";
-
-    private string GetTooltip(GridCell cell, CellSummary summary) =>
-        $"{FormatTimeRange(cell)}\n" +
-        $"Свободны: {FormatNames(summary.AvailableNames)} ({summary.AvailableCount} из {summary.VotedCount})\n" +
-        $"Если нужно: {FormatNames(summary.IfNeededNames)} ({summary.IfNeededCount})\n" +
-        $"Не могут: {FormatNames(summary.CannotNames)} ({summary.CannotCount})";
-
-    private string FormatTimeRange(GridCell cell) =>
-        $"{ToParticipantTime(cell.StartTime):HH:mm}–{ToParticipantTime(cell.EndTime):HH:mm}, " +
-        $"{ToParticipantTime(cell.StartTime):dddd d MMMM}";
-
-    private static string FormatNames(IReadOnlyCollection<string> names) =>
-        names.Count == 0 ? "—" : string.Join(", ", names);
-
-    private static string GetStatusText(AvailabilityStatus? value) =>
-        value switch
-        {
-            AvailabilityStatus.Available => "Свободен",
-            AvailabilityStatus.IfNeeded => "Если нужно",
-            _ => "Не отмечено"
-        };
-
-    private sealed record CellSummary(
-        IReadOnlyCollection<string> AvailableNames,
-        IReadOnlyCollection<string> IfNeededNames,
-        IReadOnlyCollection<string> CannotNames,
-        int VotedCount)
-    {
-        public int AvailableCount => AvailableNames.Count;
-        public int IfNeededCount => IfNeededNames.Count;
-        public int CannotCount => CannotNames.Count;
-    }
 
     private sealed class ParticipantModel
     {

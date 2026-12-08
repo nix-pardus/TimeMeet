@@ -451,6 +451,7 @@ public sealed class MeetingService(IDbContextFactory<TimeMeetDbContext> dbContex
             .Select(interval => BuildIntervalAnalysis(interval.Start, interval.End, cells, voted, true));
         var alternativeResults = alternativeIntervals
             .Select(interval => BuildIntervalAnalysis(interval.Start, interval.End, cells, voted))
+            .Where(x => x.CannotCount == 0)
             .Where(x => !commonIntervals.Any(common => common.Start.StartTime == x.StartTime && common.End.EndTime == x.EndTime));
 
         var result = commonResults
