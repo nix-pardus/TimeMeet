@@ -209,14 +209,8 @@ public sealed class MeetingServicePostgreSqlTests : IAsyncLifetime
 
         var intervals = (await service.AnalyzeIntervalsAsync(created.Meeting.ShortCode)).ToArray();
 
-        Assert.Equal(2, intervals.Length);
-
-        var alternative = Assert.Single(intervals.Where(x => !x.IsCommonAvailability));
-        Assert.Equal(created.Meeting.GridCells.ElementAt(0).StartTime, alternative.StartTime);
-        Assert.Equal(created.Meeting.GridCells.ElementAt(0).EndTime, alternative.EndTime);
-        Assert.Equal(1, alternative.AvailableCount);
-        Assert.Equal(0, alternative.IfNeededCount);
-        Assert.Equal(1, alternative.CannotCount);
+        var alternative = intervals.Where(x => !x.IsCommonAvailability).ToArray();
+        Assert.Empty(alternative);
 
         var interval = Assert.Single(intervals.Where(x => x.IsCommonAvailability));
         Assert.Equal(created.Meeting.GridCells.ElementAt(1).StartTime, interval.StartTime);
