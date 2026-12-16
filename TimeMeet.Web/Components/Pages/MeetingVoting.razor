@@ -245,7 +245,7 @@
 
     private async Task LoadAnalysisAsync()
     {
-        if (meeting is null || meeting.Status is MeetingStatus.Deleted or MeetingStatus.Archived)
+        if (meeting is null || participant is null || meeting.Status is MeetingStatus.Deleted or MeetingStatus.Archived)
             return;
 
         try

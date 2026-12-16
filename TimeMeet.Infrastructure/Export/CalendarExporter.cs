@@ -1,4 +1,8 @@
 using System.Text;
+using Ical.Net;
+using Ical.Net.CalendarComponents;
+using Ical.Net.DataTypes;
+using Ical.Net.Serialization;
 using TimeMeet.Application.Meetings;
 using TimeMeet.Domain.Entities;
 
@@ -8,33 +12,31 @@ public sealed class CalendarExporter : ICalendarExporter
 {
     public Task<byte[]> ExportAsync(Meeting meeting, CancellationToken cancellationToken = default)
     {
-        if (meeting.SelectedStartTime is null || meeting.SelectedEndTime is null) 
+        if (meeting.SelectedStartTime is null || meeting.SelectedEndTime is null)
             throw new InvalidOperationException("У встречи нет выбранного времени.");
 
-        static string Format(DateTimeOffset value) => 
-            value.UtcDateTime.ToString("yyyyMMdd'T'HHmmss'Z'");
+        var calendar = new Calendar
+        {
+            ProductId = "-//TimeMeet//RU",
+            Version = "2.0"
+        };
+        calendar.Events.Add(new CalendarEvent
+        {
+            Uid = $"{meeting.Id}@timemeet",
+            DtStamp = CalDateTime.UtcNow,
+            Start = new CalDateTime(meeting.SelectedStartTime.Value.UtcDateTime),
+            End = new CalDateTime(meeting.SelectedEndTime.Value.UtcDateTime),
+            Summary = meeting.Title,
+            Description = meeting.Description ?? string.Empty,
+            Organizer = new Organizer
+            {
+                CommonName = meeting.OrganizerName,
+                Value = new Uri("mailto:noreply@timemeet.local")
+            }
+        });
 
-        var content = $"BEGIN:VCALENDAR\r\n"+
-            $"VERSION:2.0\r\n"+
-            $"PRODID:-//TimeMeet//RU\r\n"+
-            $"BEGIN:VEVENT\r\n"+
-            $"UID:{meeting.Id}@timemeet\r\n"+
-            $"DTSTAMP:{Format(DateTimeOffset.UtcNow)}\r\n"+
-            $"DTSTART:{Format(meeting.SelectedStartTime.Value)}\r\n"+
-            $"DTEND:{Format(meeting.SelectedEndTime.Value)}\r\n"+
-            $"SUMMARY:{Escape(meeting.Title)}\r\n"+
-            $"DESCRIPTION:{Escape(meeting.Description ?? string.Empty)}\r\n"+
-            $"ORGANIZER;CN={Escape(meeting.OrganizerName)}:MAILTO:noreply@timemeet.local\r\n"+
-            $"END:VEVENT\r\n"+
-            $"END:VCALENDAR\r\n";
-
+        var content = new CalendarSerializer(calendar).SerializeToString()
+            ?? throw new InvalidOperationException("Не удалось сформировать файл календаря.");
         return Task.FromResult(Encoding.UTF8.GetBytes(content));
     }
-
-    private static string Escape(string value) => value
-        .Replace("\\", "\\\\")
-        .Replace(";", "\\;")
-        .Replace(",", "\\,")
-        .Replace("\r", string.Empty)
-        .Replace("\n", "\\n");
 }
