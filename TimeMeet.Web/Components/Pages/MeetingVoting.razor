@@ -6,6 +6,8 @@
 @using TimeMeet.Domain.Entities
 @using TimeMeet.Domain.Enums
 @inject IMeetingService MeetingService
+@inject IAvailabilityService AvailabilityService
+@inject IIntervalAnalysisService IntervalAnalysisService
 @inject IHttpContextAccessor HttpContextAccessor
 @inject NavigationManager Navigation
 @inject IJSRuntime JSRuntime
@@ -250,7 +252,7 @@
 
         try
         {
-            intervals = await MeetingService.AnalyzeIntervalsAsync(ShortCode);
+            intervals = await IntervalAnalysisService.AnalyzeIntervalsAsync(ShortCode);
             analysisLoaded = true;
         }
         catch(Exception ex) when (ex is ArgumentException or InvalidOperationException or UnauthorizedAccessException)
@@ -339,7 +341,7 @@
 
         try
         {
-            await MeetingService.SetNoSuitableTimeAsync(ShortCode, participant.ParticipantToken, value);
+            await AvailabilityService.SetNoSuitableTimeAsync(ShortCode, participant.ParticipantToken, value);
             participant.HasNoSuitableTime = value;
             statuses.Clear();
             if (value)
@@ -362,13 +364,13 @@
             await Task.Delay(1000, ct);
             isSaving = true;
             await InvokeAsync(StateHasChanged);
-            await MeetingService.SaveAvailabilityAsync(
+            await AvailabilityService.SaveAvailabilityAsync(
                 ShortCode,
                 participant!.ParticipantToken,
                 statuses.Select(x => new AvailabilitySelection(x.Key, x.Value)).ToArray(),
                 ct
             );
-            intervals = await MeetingService.AnalyzeIntervalsAsync(ShortCode, ct);
+            intervals = await IntervalAnalysisService.AnalyzeIntervalsAsync(ShortCode, ct);
             hasSavedChanges = true;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }

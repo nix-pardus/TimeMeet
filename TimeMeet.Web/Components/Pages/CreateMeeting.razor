@@ -6,7 +6,7 @@
 @using TimeMeet.Domain.Enums
 @inject IMeetingService MeetingService
 @inject NavigationManager Navigation
-@inject HttpClient Http
+@inject IJSRuntime JSRuntime
 
 <PageTitle>Создать встречу — TimeMeet</PageTitle>
 
@@ -23,6 +23,7 @@
         }
 
         <EditForm Model="model" OnValidSubmit="CreateAsync">
+            <AntiforgeryToken />
             <DataAnnotationsValidator />
             <MudTextField @bind-Value="model.Title" Label="Название встречи" Required="true" For="@(() => model.Title)" Class="mb-3" />
             <MudTextField @bind-Value="model.OrganizerName" Label="Ваше имя" Required="true" For="@(() => model.OrganizerName)" Class="mb-3" />
@@ -100,7 +101,7 @@
                 RetentionMode = model.RetentionMode,
                 OrganizerPassword = string.IsNullOrWhiteSpace(model.Password) ? null : model.Password
             };
-            var response = await Http.PostAsJsonAsync("/api/meetings", request);
+            var response = await AntiforgeryApiClient.PostAsJsonAsync(JSRuntime, "/api/meetings", request);
             if (response.StatusCode == HttpStatusCode.Created)
             {
                 var result = await response.Content.ReadFromJsonAsync<CreateMeetingApiResponse>();
@@ -125,6 +126,10 @@
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or TimeZoneNotFoundException)
         {
             errorMessage = exception.Message;
+        }
+        catch (JSException)
+        {
+            errorMessage = "Не удалось отправить запрос. Обновите страницу и попробуйте ещё раз.";
         }
         finally
         {

@@ -6,7 +6,7 @@
 @using TimeMeet.Domain.Enums
 @inject IMeetingService MeetingService
 @inject NavigationManager Navigation
-@inject HttpClient Http
+@inject IJSRuntime JSRuntime
 
 <PageTitle>Восстановление доступа — TimeMeet</PageTitle>
 
@@ -31,6 +31,7 @@
         else
         {
             <EditForm Model="model" OnValidSubmit="RestoreAsync">
+                <AntiforgeryToken />
                 <DataAnnotationsValidator />
                 @if (!string.IsNullOrWhiteSpace(errorMessage))
                 {
@@ -87,7 +88,8 @@
         isBusy = true;
         try
         {
-            var response = await Http.PostAsJsonAsync(
+            var response = await AntiforgeryApiClient.PostAsJsonAsync(
+                JSRuntime,
                 $"/api/m/{Uri.EscapeDataString(ShortCode)}/restore",
                 new ParticipantRestoreRequest(model.DisplayName, model.Password));
 
@@ -106,7 +108,7 @@
                 _ => "Не удалось восстановить доступ. Попробуйте ещё раз."
             };
         }
-        catch (HttpRequestException)
+        catch (JSException)
         {
             errorMessage = "Ошибка сети. Попробуйте ещё раз.";
         }

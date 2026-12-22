@@ -1,6 +1,6 @@
 using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.Caching.Memory;
 using Npgsql;
 using TimeMeet.Application.Meetings;
 using TimeMeet.Domain.Entities;
@@ -9,12 +9,31 @@ using TimeMeet.Infrastructure.Data;
 
 namespace TimeMeet.Infrastructure.Meetings;
 
-public sealed class MeetingService(IDbContextFactory<TimeMeetDbContext> dbContextFactory) : IMeetingService
+public sealed class MeetingService : IMeetingService
 {
     private const string Base62 = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
     private const int MaxParticipantCellCount = 50_000;
-    private static readonly PasswordHasher<Meeting> MeetingPasswordHasher = new();
-    private static readonly PasswordHasher<Participant> ParticipantPasswordHasher = new();
+    private readonly IDbContextFactory<TimeMeetDbContext> dbContextFactory;
+    private readonly IParticipantIdentifier participantIdentifier;
+    private readonly IPasswordService passwordService;
+    private readonly IMemoryCache? memoryCache;
+
+    public MeetingService(
+        IDbContextFactory<TimeMeetDbContext> dbContextFactory,
+        IParticipantIdentifier participantIdentifier,
+        IPasswordService passwordService,
+        IMemoryCache? memoryCache)
+    {
+        this.dbContextFactory = dbContextFactory;
+        this.participantIdentifier = participantIdentifier;
+        this.passwordService = passwordService;
+        this.memoryCache = memoryCache;
+    }
+
+    public MeetingService(IDbContextFactory<TimeMeetDbContext> dbContextFactory)
+        : this(dbContextFactory, new ParticipantIdentifier(), new PasswordService(), null)
+    {
+    }
 
     public async Task<CreatedMeeting> CreateAsync(CreateMeetingRequest request, CancellationToken cancellationToken = default)
     {
@@ -26,7 +45,7 @@ public sealed class MeetingService(IDbContextFactory<TimeMeetDbContext> dbContex
         {
             Id = Guid.NewGuid(),
             ShortCode = await CreateUniqueShortCodeAsync(dbContext, cancellationToken),
-            OwnerToken = CreateToken(32),
+            OwnerToken = participantIdentifier.CreateToken(),
             Title = request.Title.Trim(),
             Description = string.IsNullOrWhiteSpace(request.Description) ? null : request.Description.Trim(),
             OrganizerName = request.OrganizerName.Trim(),
@@ -42,7 +61,7 @@ public sealed class MeetingService(IDbContextFactory<TimeMeetDbContext> dbContex
         };
 
         if (!string.IsNullOrWhiteSpace(request.OrganizerPassword))
-            meeting.OwnerPasswordHash = MeetingPasswordHasher.HashPassword(meeting, request.OrganizerPassword);
+            meeting.OwnerPasswordHash = passwordService.HashMeetingPassword(meeting, request.OrganizerPassword);
 
         var organizerParticipant = new Participant
         {
@@ -50,7 +69,7 @@ public sealed class MeetingService(IDbContextFactory<TimeMeetDbContext> dbContex
             MeetingId = meeting.Id,
             DisplayName = request.OrganizerName.Trim(),
             TimeZone = request.TimeZone,
-            ParticipantToken = CreateToken(32),
+            ParticipantToken = participantIdentifier.CreateToken(),
             ParticipantPasswordHash = null,
             IsOrganizer = true,
             CreatedAt = now,
@@ -175,13 +194,13 @@ public sealed class MeetingService(IDbContextFactory<TimeMeetDbContext> dbContex
             MeetingId = meeting.Id,
             DisplayName = normalizedDisplayName,
             TimeZone = timeZone,
-            ParticipantToken = CreateToken(32),
+            ParticipantToken = participantIdentifier.CreateToken(),
             CreatedAt = now,
             UpdatedAt = now
         };
 
         if (!string.IsNullOrWhiteSpace(password))
-            participant.ParticipantPasswordHash = ParticipantPasswordHasher.HashPassword(participant, password);
+            participant.ParticipantPasswordHash = passwordService.HashParticipantPassword(participant, password);
 
         dbContext.Participants.Add(participant);
         try
@@ -214,9 +233,9 @@ public sealed class MeetingService(IDbContextFactory<TimeMeetDbContext> dbContex
 
         var passwordIsValid = participant.IsOrganizer
             ? meeting.OwnerPasswordHash is not null &&
-              MeetingPasswordHasher.VerifyHashedPassword(meeting, meeting.OwnerPasswordHash, password) != PasswordVerificationResult.Failed
+              passwordService.VerifyMeetingPassword(meeting, meeting.OwnerPasswordHash, password)
             : participant.ParticipantPasswordHash is not null &&
-              ParticipantPasswordHasher.VerifyHashedPassword(participant, participant.ParticipantPasswordHash, password) != PasswordVerificationResult.Failed;
+              passwordService.VerifyParticipantPassword(participant, participant.ParticipantPasswordHash, password);
 
         if (!passwordIsValid)
         {
@@ -235,64 +254,12 @@ public sealed class MeetingService(IDbContextFactory<TimeMeetDbContext> dbContex
             ?? throw new ArgumentException("Встреча не найдена.", nameof(shortCode));
 
         if (string.IsNullOrWhiteSpace(password) || meeting.OwnerPasswordHash is null ||
-            MeetingPasswordHasher.VerifyHashedPassword(meeting, meeting.OwnerPasswordHash, password) == PasswordVerificationResult.Failed)
+            !passwordService.VerifyMeetingPassword(meeting, meeting.OwnerPasswordHash, password))
         {
             throw new UnauthorizedAccessException("Неверный пароль организатора.");
         }
 
         return new AuthenticatedOwner(meeting, meeting.OwnerToken);
-    }
-
-    public async Task SaveAvailabilityAsync(string shortCode, string participantToken, IReadOnlyCollection<AvailabilitySelection> selections, CancellationToken cancellationToken = default)
-    {
-        await using var dbContext = await dbContextFactory
-            .CreateDbContextAsync(cancellationToken);
-
-        var meeting = await dbContext.Meetings
-            .Include(x => x.GridCells)
-            .SingleOrDefaultAsync(x => x.ShortCode == shortCode, cancellationToken)
-            ?? throw new ArgumentException("Встреча не найдена.", nameof(shortCode));
-
-        ValidateVotingIsOpen(meeting);
-
-        var participant = await dbContext.Participants
-            .Include(x => x.Availabilities)
-            .SingleOrDefaultAsync(x => x.MeetingId == meeting.Id && x.ParticipantToken == participantToken, cancellationToken)
-            ?? throw new UnauthorizedAccessException("Участник не найден.");
-
-        if (participant.HasNoSuitableTime)
-            throw new InvalidOperationException("Участник отметил, что ему не подходит ни одно время.");
-
-        var targetIds = meeting.GridCells
-            .Select(x => x.Id)
-            .ToHashSet();
-
-        if (selections.Any(x => !targetIds.Contains(x.TargetId)) ||
-            selections.GroupBy(x => x.TargetId).Any(x => x.Count() > 1) ||
-            selections.Any(x => !Enum.IsDefined(x.Status)))
-        {
-            throw new ArgumentException("Некорректные отметки доступности.", nameof(selections));
-        }
-
-        var old = participant.Availabilities;
-
-        dbContext.Availabilities.RemoveRange(old);
-
-        dbContext.Availabilities.AddRange(selections
-            .Select(x => new Availability
-            {
-                Id = Guid.NewGuid(),
-                ParticipantId = participant.Id,
-                GridCellId = x.TargetId,
-                Status = x.Status,
-                CreatedAt = DateTimeOffset.UtcNow,
-                UpdatedAt = DateTimeOffset.UtcNow
-            })
-        );
-
-        participant.UpdatedAt = DateTimeOffset.UtcNow;
-
-        await dbContext.SaveChangesAsync(cancellationToken);
     }
 
     public async Task ArchiveAsync(string shortCode, string ownerToken, CancellationToken cancellationToken = default)
@@ -332,267 +299,12 @@ public sealed class MeetingService(IDbContextFactory<TimeMeetDbContext> dbContex
         }
 
         await dbContext.SaveChangesAsync(cancellationToken);
+        MeetingAnalysisCache.Invalidate(memoryCache, shortCode);
     }
-
-    public async Task SetNoSuitableTimeAsync(string shortCode, string participantToken, bool value, CancellationToken cancellationToken = default)
-    {
-        await using var dbContext = await dbContextFactory
-            .CreateDbContextAsync(cancellationToken);
-
-        var meeting = await dbContext.Meetings.SingleOrDefaultAsync(x => x.ShortCode == shortCode, cancellationToken)
-            ?? throw new ArgumentException("Встреча не найдена.", nameof(shortCode));
-
-        ValidateVotingIsOpen(meeting);
-
-        var participant = await dbContext.Participants
-            .Include(x => x.Availabilities)
-            .SingleOrDefaultAsync(x => x.MeetingId == meeting.Id && x.ParticipantToken == participantToken, cancellationToken)
-            ?? throw new UnauthorizedAccessException("Участник не найден.");
-
-        participant.HasNoSuitableTime = value;
-        participant.UpdatedAt = DateTimeOffset.UtcNow;
-
-        if (value)
-        {
-            dbContext.Availabilities.RemoveRange(participant.Availabilities);
-        }
-
-        await dbContext.SaveChangesAsync(cancellationToken);
-    }
-
-    public async Task<IReadOnlyCollection<GridCellAnalysis>> AnalyzeAvailabilityAsync(string shortCode, string ownerToken, CancellationToken cancellationToken = default)
-    {
-        await using var dbContext = await dbContextFactory
-            .CreateDbContextAsync(cancellationToken);
-
-        var meeting = await dbContext.Meetings
-            .Include(x => x.GridCells)
-            .ThenInclude(x => x.Availabilities)
-            .ThenInclude(x => x.Participant)
-            .Include(x => x.Participants)
-            .ThenInclude(x => x.Availabilities)
-            .SingleOrDefaultAsync(x => x.ShortCode == shortCode && x.OwnerToken == ownerToken, cancellationToken)
-            ?? throw new UnauthorizedAccessException("Доступ к встрече запрещён.");
-
-        var voted = meeting.Participants
-            .Where(x => x.HasNoSuitableTime || x.Availabilities.Count != 0)
-            .ToArray();
-
-        return meeting.GridCells
-            .OrderBy(x => x.StartTime)
-            .Select(cell =>
-            {
-                var available = cell.Availabilities.Where(x => x.Status == AvailabilityStatus.Available).ToArray();
-                var needed = cell.Availabilities.Where(x => x.Status == AvailabilityStatus.IfNeeded).ToArray();
-                var availableIds = available.Select(x => x.ParticipantId).ToHashSet();
-                var neededIds = needed.Select(x => x.ParticipantId).ToHashSet();
-                var cannot = voted.Where(x => !availableIds.Contains(x.Id) && !neededIds.Contains(x.Id)).ToArray();
-
-                return new GridCellAnalysis(cell, available.Length, needed.Length, cannot.Length,
-                    available.Length * 100 + needed.Length * 20 - cannot.Length * 100,
-                    available.Select(x => x.Participant.DisplayName).ToArray(),
-                    needed.Select(x => x.Participant.DisplayName).ToArray(),
-                    cannot.Select(x => x.DisplayName).ToArray());
-            })
-            .OrderByDescending(x => x.Score)
-            .ThenBy(x => x.Cell.StartTime)
-            .ToArray();
-    }
-
-    public async Task<IReadOnlyCollection<IntervalAnalysis>> AnalyzeIntervalsAsync(
-        string shortCode,
-        CancellationToken cancellationToken = default)
-    {
-        await using var dbContext = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var meeting = await dbContext.Meetings
-            .Include(x => x.GridCells)
-            .ThenInclude(x => x.Availabilities)
-            .Include(x => x.Participants)
-            .ThenInclude(x => x.Availabilities)
-            .SingleOrDefaultAsync(x => x.ShortCode == shortCode, cancellationToken)
-            ?? throw new ArgumentException("Встреча не найдена.", nameof(shortCode));
-
-        var voted = meeting.Participants
-            .Where(x => x.HasNoSuitableTime || x.Availabilities.Count > 0)
-            .ToArray();
-        if (voted.Length == 0)
-            return [];
-
-        var cells = meeting.GridCells.OrderBy(x => x.StartTime).ToArray();
-        var commonIntervals = new List<(GridCell Start, GridCell End)>();
-        GridCell? commonStart = null;
-        GridCell? commonEnd = null;
-
-        foreach (var cell in cells)
-        {
-            var isCommonlyAvailable = voted.All(participant =>
-                participant.Availabilities.Any(x =>
-                    x.GridCellId == cell.Id && x.Status == AvailabilityStatus.Available));
-
-            if (isCommonlyAvailable)
-            {
-                commonStart ??= cell;
-                commonEnd = cell;
-            }
-            else if (commonStart is not null)
-            {
-                commonIntervals.Add((commonStart, commonEnd!));
-                commonStart = null;
-                commonEnd = null;
-            }
-        }
-
-        if (commonStart is not null)
-            commonIntervals.Add((commonStart, commonEnd!));
-
-        var alternativeIntervals = BuildAlternativeIntervals(cells, voted);
-
-        var commonResults = commonIntervals
-            .Select(interval => BuildIntervalAnalysis(interval.Start, interval.End, cells, voted, true));
-        var alternativeResults = alternativeIntervals
-            .Select(interval => BuildIntervalAnalysis(interval.Start, interval.End, cells, voted))
-            .Where(x => x.CannotCount == 0)
-            .Where(x => !commonIntervals.Any(common => common.Start.StartTime == x.StartTime && common.End.EndTime == x.EndTime));
-
-        var result = commonResults
-            .Concat(alternativeResults)
-            .Where(x => x.AvailableCount > 0 || x.IfNeededCount > 0)
-            .Select(x => new { Analysis = x, Group = GetIntervalGroup(x) })
-            .OrderByDescending(x => x.Analysis.Duration)
-            .ThenBy(x => x.Analysis.IsCommonAvailability ? 0 : 1)
-            .ThenBy(x => x.Group)
-            .ThenBy(x => x.Group == 1 ? 0 : x.Analysis.IfNeededCount)
-            .ThenBy(x => x.Group is 3 or 4 ? x.Analysis.CannotCount : 0)
-            .ThenBy(x => x.Analysis.StartTime)
-            .Select(x => x.Analysis)
-            .ToArray();
-
-        return result;
-    }
-
-    private static IReadOnlyCollection<(GridCell Start, GridCell End)> BuildAlternativeIntervals(
-        IReadOnlyCollection<GridCell> cells,
-        IReadOnlyCollection<Participant> voted)
-    {
-        var intervals = new List<(GridCell Start, GridCell End)>();
-        GridCell? start = null;
-        GridCell? end = null;
-        string? activeParticipants = null;
-
-        void CompleteInterval()
-        {
-            if (start is not null)
-                intervals.Add((start, end!));
-
-            start = null;
-            end = null;
-            activeParticipants = null;
-        }
-
-        foreach (var cell in cells.OrderBy(x => x.StartTime))
-        {
-            var currentActiveParticipants = string.Join(",", voted.Select(participant =>
-                participant.Availabilities.Any(x =>
-                    x.GridCellId == cell.Id &&
-                    x.Status is AvailabilityStatus.Available or AvailabilityStatus.IfNeeded)
-                    ? "1"
-                    : "0"));
-
-            if (currentActiveParticipants.All(value => value == '0'))
-            {
-                CompleteInterval();
-                continue;
-            }
-
-            if (start is not null &&
-                activeParticipants == currentActiveParticipants &&
-                end!.EndTime == cell.StartTime)
-            {
-                end = cell;
-                continue;
-            }
-
-            CompleteInterval();
-            start = cell;
-            end = cell;
-            activeParticipants = currentActiveParticipants;
-        }
-
-        CompleteInterval();
-        return intervals;
-    }
-
-    private static IntervalAnalysis BuildIntervalAnalysis(
-        GridCell start,
-        GridCell end,
-        IReadOnlyCollection<GridCell> allCells,
-        IReadOnlyCollection<Participant> voted,
-        bool isCommonAvailability = false)
-    {
-        var cells = allCells.Where(x => x.StartTime >= start.StartTime && x.EndTime <= end.EndTime).ToArray();
-        var available = new List<string>();
-        var ifNeeded = new List<string>();
-        var cannot = new List<string>();
-        var breakdown = new List<ParticipantBreakdown>();
-
-        foreach (var participant in voted)
-        {
-            var segments = new List<(string Status, DateTimeOffset From, DateTimeOffset To)>();
-            foreach (var cell in cells)
-            {
-                var answer = participant.Availabilities.FirstOrDefault(x => x.GridCellId == cell.Id);
-                var status = answer?.Status switch
-                {
-                    AvailabilityStatus.Available => "Available",
-                    AvailabilityStatus.IfNeeded => "IfNeeded",
-                    _ => "Cannot"
-                };
-
-                if (segments.Count > 0 && segments[^1].Status == status && segments[^1].To == cell.StartTime)
-                {
-                    var previous = segments[^1];
-                    segments[^1] = (previous.Status, previous.From, cell.EndTime);
-                }
-                else
-                {
-                    segments.Add((status, cell.StartTime, cell.EndTime));
-                }
-            }
-
-            var worstStatus = segments.Any(x => x.Status == "Cannot")
-                ? "Cannot"
-                : segments.Any(x => x.Status == "IfNeeded") ? "IfNeeded" : "Available";
-            if (worstStatus == "Available") available.Add(participant.DisplayName);
-            else if (worstStatus == "IfNeeded") ifNeeded.Add(participant.DisplayName);
-            else cannot.Add(participant.DisplayName);
-
-            breakdown.AddRange(segments.Select(x => new ParticipantBreakdown(participant.DisplayName, x.Status, x.From, x.To)));
-        }
-
-        return new IntervalAnalysis(
-            start.StartTime,
-            end.EndTime,
-            end.EndTime - start.StartTime,
-            available,
-            ifNeeded,
-            cannot,
-            available.Count,
-            ifNeeded.Count,
-            cannot.Count,
-            breakdown,
-            isCommonAvailability);
-    }
-
-    private static int GetIntervalGroup(IntervalAnalysis analysis) =>
-        analysis.CannotCount == 0
-            ? (analysis.IfNeededCount == 0 ? 1 : 2)
-            : (analysis.AvailableCount > 0 ? 3 : 4);
 
     public async Task CloseAsync(string shortCode, string ownerToken, DateTimeOffset? selectedStartTime, DateTimeOffset? selectedEndTime, CancellationToken cancellationToken = default)
     {
-        await using var dbContext = await dbContextFactory
-            .CreateDbContextAsync(cancellationToken);
-
+        await using var dbContext = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var meeting = await dbContext.Meetings
             .SingleOrDefaultAsync(x => x.ShortCode == shortCode && x.OwnerToken == ownerToken, cancellationToken)
             ?? throw new UnauthorizedAccessException("Доступ к встрече запрещён.");
@@ -606,12 +318,13 @@ public sealed class MeetingService(IDbContextFactory<TimeMeetDbContext> dbContex
             throw new ArgumentException("Итоговое окно указано некорректно.");
         }
 
-        meeting.SelectedStartTime = selectedStartTime?.ToUniversalTime(); 
-        meeting.SelectedEndTime = selectedEndTime?.ToUniversalTime(); 
-        meeting.Status = MeetingStatus.Closed; 
+        meeting.SelectedStartTime = selectedStartTime?.ToUniversalTime();
+        meeting.SelectedEndTime = selectedEndTime?.ToUniversalTime();
+        meeting.Status = MeetingStatus.Closed;
         meeting.ClosedAt = DateTimeOffset.UtcNow;
 
         await dbContext.SaveChangesAsync(cancellationToken);
+        MeetingAnalysisCache.Invalidate(memoryCache, shortCode);
     }
 
     private static void Validate(CreateMeetingRequest request)
@@ -650,6 +363,12 @@ public sealed class MeetingService(IDbContextFactory<TimeMeetDbContext> dbContex
             throw new ArgumentException("Сетка не должна содержать более 1500 ячеек.", nameof(request));
     }
 
+    private static void ValidateVotingIsOpen(Meeting meeting)
+    {
+        if (meeting.Status != MeetingStatus.Active)
+            throw new InvalidOperationException("Голосование закрыто.");
+    }
+
     private static void ValidateOptionalPassword(string? password)
     {
         if (!string.IsNullOrEmpty(password) && password.Length < 4)
@@ -662,12 +381,6 @@ public sealed class MeetingService(IDbContextFactory<TimeMeetDbContext> dbContex
             throw new ArgumentException("Укажите корректный часовой пояс.", nameof(timeZone)); 
     }
 
-    private static void ValidateVotingIsOpen(Meeting meeting) 
-    {
-        if (meeting.Status != MeetingStatus.Active) 
-            throw new InvalidOperationException("Голосование закрыто.");
-    }
-
     private static async Task<string> CreateUniqueShortCodeAsync(TimeMeetDbContext dbContext, CancellationToken ct) 
     {
         for (var i = 0; i < 10; i++) 
@@ -678,13 +391,6 @@ public sealed class MeetingService(IDbContextFactory<TimeMeetDbContext> dbContex
         }
 
         throw new InvalidOperationException("Не удалось сгенерировать код встречи.");
-    }
-
-    private static string CreateToken(int byteCount) 
-    {
-        Span<byte> bytes = stackalloc byte[byteCount];
-        RandomNumberGenerator.Fill(bytes);
-        return Convert.ToBase64String(bytes).Replace('+', '-').Replace('/', '_').TrimEnd('=');
     }
 
     private static string CreateBase62Token(int length)

@@ -27,15 +27,17 @@
     {
         var commonItems = Items.Where(x => x.IsCommonAvailability).ToArray();
         var alternativeItems = Items.Where(x => !x.IsCommonAvailability).ToArray();
+        var commonItemsOnPage = commonItems.Skip((currentPage - 1) * IntervalPageSize).Take(IntervalPageSize).ToArray();
+        var alternativeItemsOnPage = alternativeItems.Skip((currentPage - 1) * IntervalPageSize).Take(IntervalPageSize).ToArray();
 
-        @if (commonItems.Length > 0)
+        @if (commonItemsOnPage.Length > 0)
         {
             <div class="interval-group-title">
                 <span class="interval-group-dot interval-group-dot--best"></span>
                 <span>Наилучшие варианты</span>
             </div>
             <div class="interval-card-grid">
-                @foreach (var item in commonItems)
+                @foreach (var item in commonItemsOnPage)
                 {
                     <div class="interval-card-wrap">
                         <button type="button"
@@ -70,14 +72,14 @@
             </div>
         }
 
-        @if (alternativeItems.Length > 0)
+        @if (alternativeItemsOnPage.Length > 0)
         {
             <div class="interval-group-title interval-group-title--alternative">
                 <span class="interval-group-dot"></span>
                 <span>Альтернативные интервалы</span>
             </div>
             <div class="interval-card-grid">
-                @foreach (var item in alternativeItems)
+                @foreach (var item in alternativeItemsOnPage)
                 {
                     <div class="interval-card-wrap">
                         <button type="button"
@@ -105,17 +107,39 @@
             </div>
         }
 
+        @if (PageCount > 1)
+        {
+            <MudPagination Count="@PageCount" Selected="@currentPage" SelectedChanged="OnPageChanged" />
+        }
     }
 </MudPaper>
 
 @code {
+    private const int IntervalPageSize = 10;
+    private const int ParticipantPageSize = 20;
+
     [Parameter] public IReadOnlyCollection<IntervalAnalysis> Items { get; set; } = [];
     [Parameter] public bool HasVoted { get; set; }
     [Parameter] public bool ShowCloseButton { get; set; }
     [Parameter] public EventCallback<IntervalAnalysis> OnClose { get; set; }
     private IntervalAnalysis? selected;
+    private int currentPage = 1;
+    private int participantPage = 1;
+    private int PageCount => Math.Max(
+        1,
+        Math.Max(
+            (int)Math.Ceiling(Items.Count(x => x.IsCommonAvailability) / (double)IntervalPageSize),
+            (int)Math.Ceiling(Items.Count(x => !x.IsCommonAvailability) / (double)IntervalPageSize)));
+
+    protected override void OnParametersSet()
+    {
+        currentPage = Math.Min(currentPage, PageCount);
+    }
 
     private RenderFragment RenderParticipantDetails(IntervalAnalysis value) => @<div class="interval-selection">
+        @{
+            var participantGroups = value.ParticipantBreakdown.GroupBy(x => x.Name).ToArray();
+        }
         <div class="interval-selection-head">
             <span class="interval-selection-title">Отметки участников</span>
             @if (ShowCloseButton)
@@ -126,7 +150,7 @@
             }
         </div>
         <div class="interval-participants">
-            @foreach (var group in value.ParticipantBreakdown.GroupBy(x => x.Name))
+            @foreach (var group in participantGroups.Skip((participantPage - 1) * ParticipantPageSize).Take(ParticipantPageSize))
             {
                 var segments = group.ToArray();
                 var worstStatus = segments.Any(x => x.Status == "Cannot")
@@ -141,9 +165,27 @@
                 </div>
             }
         </div>
+        @if (participantGroups.Length > ParticipantPageSize)
+        {
+            <MudPagination Count="@((int)Math.Ceiling(participantGroups.Length / (double)ParticipantPageSize))"
+                           Selected="@participantPage"
+                           SelectedChanged="OnParticipantPageChanged" />
+        }
     </div>;
 
-    private void Toggle(IntervalAnalysis value) => selected = selected == value ? null : value;
+    private void Toggle(IntervalAnalysis value)
+    {
+        selected = selected == value ? null : value;
+        participantPage = 1;
+    }
+
+    private void OnPageChanged(int page)
+    {
+        currentPage = page;
+        selected = null;
+    }
+
+    private void OnParticipantPageChanged(int page) => participantPage = page;
     private Task CloseSelected() => selected is null ? Task.CompletedTask : OnClose.InvokeAsync(selected);
     private static string Format(DateTimeOffset value) => value.ToLocalTime().ToString("dd.MM.yyyy HH:mm", CultureInfo.GetCultureInfo("ru-RU"));
     private static string FormatDate(DateTimeOffset value) => value.ToLocalTime().ToString("dd MMMM yyyy", CultureInfo.GetCultureInfo("ru-RU"));

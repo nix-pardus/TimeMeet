@@ -809,8 +809,8 @@ public interface ICalendarExporter
     
 - Уникальность имён в рамках встречи.
     
-- CSRF через `UseAntiforgery`.
-    
+- CSRF через `UseAntiforgery`; JSON POST-запросы передают request token в заголовке `RequestVerificationToken` вместе с antiforgery cookie.
+
 - **Ограничение на количество cookie:** не более 20 активных cookie с префиксом `timemeet-owner-` и 20 с префиксом `timemeet-participant-` на браузер. При установке новой cookie сверх лимита старые с тем же префиксом удаляются.
     
 
@@ -818,10 +818,10 @@ public interface ICalendarExporter
 
 ## 15. Производительность
 
-- Тепловая карта кэшируется через `IMemoryCache`, кэш инвалидируется.
-    
-- Пагинация больших списков.
-    
+- Расчёт тепловой карты и интервалов кэшируется через `IMemoryCache` на ограниченное время; кэш сбрасывается после изменения доступности или статуса встречи.
+
+- Большие списки интервалов и отметок участников отображаются постранично.
+
 - Индексы:
     
     - `Meeting.ShortCode` (unique);
@@ -864,6 +864,8 @@ IPasswordService
 ICalendarExporter
 INotificationSender
 ```
+
+В MVP используются `IMeetingService`, `IAvailabilityService`, `IIntervalAnalysisService`, `IParticipantIdentifier`, `IPasswordService` и `ICalendarExporter`. `INotificationSender` остаётся будущей возможностью: уведомления в MVP отсутствуют.
 
 ### 16.3. Infrastructure
 

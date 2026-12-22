@@ -28,7 +28,25 @@
             show: () => document.getElementById('theme-loading-style')?.remove()
         };
         window.timeMeet = {
-            getTimeZone: () => Intl.DateTimeFormat().resolvedOptions().timeZone
+            getTimeZone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
+            postJson: async (url, body) => {
+                const token = document.querySelector('input[name="__RequestVerificationToken"]')?.value;
+                if (!token) {
+                    throw new Error('Antiforgery request token is missing.');
+                }
+
+                const response = await fetch(url, {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'RequestVerificationToken': token
+                    },
+                    body: JSON.stringify(body)
+                });
+
+                return { statusCode: response.status, body: await response.text() };
+            }
         };
     </script>
     <script src="@Assets["_content/MudBlazor/MudBlazor.min.js"]"></script>
