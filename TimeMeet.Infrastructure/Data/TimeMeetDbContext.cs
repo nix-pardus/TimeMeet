@@ -16,7 +16,7 @@ public sealed class TimeMeetDbContext(DbContextOptions<TimeMeetDbContext> option
     {
         modelBuilder.Entity<User>().HasKey(x => x.Id);
         modelBuilder.Entity<User>().HasIndex(x => x.Email).IsUnique();
-        modelBuilder.Entity<User>().Property(x => x.Email).HasMaxLength(320);
+        modelBuilder.Entity<User>().Property(x => x.Email).HasMaxLength(255);
         modelBuilder.Entity<User>().Property(x => x.TimeZone).HasMaxLength(100);
 
         modelBuilder.Entity<Meeting>().HasKey(x => x.Id);

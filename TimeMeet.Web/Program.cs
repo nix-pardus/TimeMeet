@@ -2,6 +2,7 @@ using Hangfire;
 using Hangfire.PostgreSql;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Antiforgery;
 using MudBlazor.Services;
 using TimeMeet.Application.Meetings;
 using TimeMeet.Infrastructure.Data;
@@ -90,6 +91,11 @@ builder.Services.AddHangfire(configuration => configuration
     .UsePostgreSqlStorage(options => options.UseNpgsqlConnection(connectionString)));
 builder.Services.AddHangfireServer();
 builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddMemoryCache();
+builder.Services.AddScoped<IParticipantIdentifier, ParticipantIdentifier>();
+builder.Services.AddScoped<IPasswordService, PasswordService>();
+builder.Services.AddScoped<IAvailabilityService, AvailabilityService>();
+builder.Services.AddScoped<IIntervalAnalysisService, IntervalAnalysisService>();
 builder.Services.AddScoped<IMeetingService, MeetingService>();
 builder.Services.AddScoped<ICalendarExporter, CalendarExporter>();
 builder.Services.AddSingleton<IMeetingQrCodeGenerator, QrCodeGenerator>();
@@ -153,9 +159,6 @@ app.UseHangfireDashboard("/hangfire", new DashboardOptions
     Authorization = [new LocalRequestsOnlyDashboardAuthorizationFilter()]
 });
 
-// CSRF не применяется: endpoint выдаёт токен только при валидном пароле,
-// что делает CSRF-атаку бессмысленной. Пересмотреть, если появятся
-// state-changing операции для уже аутентифицированного пользователя.
 app.MapPost("/api/manage/{shortCode}/login", async (
     string shortCode,
     OwnerLoginRequest request,
@@ -177,7 +180,7 @@ app.MapPost("/api/manage/{shortCode}/login", async (
     {
         return Results.Json(new { error = "invalid_password" }, statusCode: StatusCodes.Status401Unauthorized);
     }
-}).DisableAntiforgery().RequireRateLimiting("owner-password");
+}).WithMetadata(new RequireAntiforgeryTokenAttribute(true)).AddEndpointFilter<AntiforgeryEndpointFilter>().RequireRateLimiting("owner-password");
 
 app.MapPost("/api/m/{shortCode}/restore", async (
     string shortCode,
@@ -205,7 +208,7 @@ app.MapPost("/api/m/{shortCode}/restore", async (
     {
         return Results.Json(new { error = "invalid_credentials" }, statusCode: StatusCodes.Status401Unauthorized);
     }
-}).DisableAntiforgery().RequireRateLimiting("participant-restore");
+}).WithMetadata(new RequireAntiforgeryTokenAttribute(true)).AddEndpointFilter<AntiforgeryEndpointFilter>().RequireRateLimiting("participant-restore");
 
 app.MapPost("/api/meetings", async (
     CreateMeetingRequest request,
@@ -228,7 +231,7 @@ app.MapPost("/api/meetings", async (
     {
         return Results.BadRequest(new { error = "validation_failed", message = exception.Message });
     }
-}).DisableAntiforgery().RequireRateLimiting("create-meeting");
+}).WithMetadata(new RequireAntiforgeryTokenAttribute(true)).AddEndpointFilter<AntiforgeryEndpointFilter>().RequireRateLimiting("create-meeting");
 
 if (!app.Environment.IsEnvironment("Testing"))
 {

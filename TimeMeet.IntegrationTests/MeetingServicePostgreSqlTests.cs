@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Testcontainers.PostgreSql;
 using TimeMeet.Application.Meetings;
 using TimeMeet.Domain.Enums;
@@ -16,6 +17,8 @@ public sealed class MeetingServicePostgreSqlTests : IAsyncLifetime
         .Build();
 
     private IDbContextFactory<TimeMeetDbContext> dbContextFactory = null!;
+    private IAvailabilityService availabilityService = null!;
+    private IIntervalAnalysisService intervalAnalysisService = null!;
 
     public async Task InitializeAsync()
     {
@@ -26,6 +29,8 @@ public sealed class MeetingServicePostgreSqlTests : IAsyncLifetime
             .Options;
 
         dbContextFactory = new TestDbContextFactory(options);
+        availabilityService = new AvailabilityService(dbContextFactory);
+        intervalAnalysisService = new IntervalAnalysisService(dbContextFactory);
         await using var dbContext = await dbContextFactory.CreateDbContextAsync();
         await dbContext.Database.MigrateAsync();
     }
@@ -152,6 +157,39 @@ public sealed class MeetingServicePostgreSqlTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task AnalysisCache_IsInvalidatedWhenVotingChanges()
+    {
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var service = new MeetingService(dbContextFactory);
+        var cachedAvailabilityService = new AvailabilityService(dbContextFactory, cache);
+        var cachedIntervalAnalysisService = new IntervalAnalysisService(dbContextFactory, cache);
+        var date = new DateOnly(2027, 2, 5);
+        var created = await service.CreateAsync(CreateRequest(date, date, "Europe/Moscow", 60));
+        var participant = await service.CreateParticipantAsync(created.Meeting.ShortCode, "Участник", "Europe/Moscow");
+        var cell = created.Meeting.GridCells.First();
+        var selection = new AvailabilitySelection(cell.Id, AvailabilityStatus.Available);
+
+        await cachedAvailabilityService.SaveAvailabilityAsync(created.Meeting.ShortCode, created.OrganizerParticipantToken, [selection]);
+        await cachedAvailabilityService.SaveAvailabilityAsync(created.Meeting.ShortCode, participant.ParticipantToken, [selection]);
+        var cachedIntervals = await cachedIntervalAnalysisService.AnalyzeIntervalsAsync(created.Meeting.ShortCode);
+        Assert.NotEmpty(cachedIntervals);
+        Assert.Same(cachedIntervals, await cachedIntervalAnalysisService.AnalyzeIntervalsAsync(created.Meeting.ShortCode));
+        var cachedHeatmap = await cachedAvailabilityService.AnalyzeAvailabilityAsync(created.Meeting.ShortCode, created.OwnerToken);
+        Assert.Equal(2, Assert.Single(cachedHeatmap.Where(x => x.Cell.Id == cell.Id)).AvailableCount);
+        Assert.Same(cachedHeatmap, await cachedAvailabilityService.AnalyzeAvailabilityAsync(created.Meeting.ShortCode, created.OwnerToken));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            cachedAvailabilityService.AnalyzeAvailabilityAsync(created.Meeting.ShortCode, "invalid-owner-token"));
+
+        await cachedAvailabilityService.SetNoSuitableTimeAsync(created.Meeting.ShortCode, participant.ParticipantToken, true);
+
+        Assert.Empty(await cachedIntervalAnalysisService.AnalyzeIntervalsAsync(created.Meeting.ShortCode));
+        var refreshedHeatmap = await cachedAvailabilityService.AnalyzeAvailabilityAsync(created.Meeting.ShortCode, created.OwnerToken);
+        var refreshedCell = Assert.Single(refreshedHeatmap.Where(x => x.Cell.Id == cell.Id));
+        Assert.Equal(1, refreshedCell.AvailableCount);
+        Assert.Equal(1, refreshedCell.CannotCount);
+    }
+
+    [Fact]
     public async Task AnalyzeIntervals_BuildsContinuousIntervalsAndIsPublic()
     {
         var service = new MeetingService(dbContextFactory);
@@ -159,14 +197,14 @@ public sealed class MeetingServicePostgreSqlTests : IAsyncLifetime
         var created = await service.CreateAsync(CreateRequest(date, date, "Europe/Moscow", 60));
         var participant = await service.CreateParticipantAsync(created.Meeting.ShortCode, "Участник", "Europe/Moscow");
 
-        await service.SaveAvailabilityAsync(
+        await availabilityService.SaveAvailabilityAsync(
             created.Meeting.ShortCode,
             created.OrganizerParticipantToken,
             [
                 new AvailabilitySelection(created.Meeting.GridCells.ElementAt(10).Id, AvailabilityStatus.Available),
                 new AvailabilitySelection(created.Meeting.GridCells.ElementAt(11).Id, AvailabilityStatus.Available),
                 new AvailabilitySelection(created.Meeting.GridCells.ElementAt(12).Id, AvailabilityStatus.Available)]);
-        await service.SaveAvailabilityAsync(
+        await availabilityService.SaveAvailabilityAsync(
             created.Meeting.ShortCode,
             participant.ParticipantToken,
             [
@@ -174,7 +212,7 @@ public sealed class MeetingServicePostgreSqlTests : IAsyncLifetime
                 new AvailabilitySelection(created.Meeting.GridCells.ElementAt(11).Id, AvailabilityStatus.IfNeeded),
                 new AvailabilitySelection(created.Meeting.GridCells.ElementAt(12).Id, AvailabilityStatus.Available)]);
 
-        var intervals = (await service.AnalyzeIntervalsAsync(created.Meeting.ShortCode)).ToArray();
+        var intervals = (await intervalAnalysisService.AnalyzeIntervalsAsync(created.Meeting.ShortCode)).ToArray();
 
         var interval = Assert.Single(intervals.Where(x => !x.IsCommonAvailability));
         Assert.Equal(created.Meeting.GridCells.ElementAt(10).StartTime, interval.StartTime);
@@ -195,19 +233,19 @@ public sealed class MeetingServicePostgreSqlTests : IAsyncLifetime
         var created = await service.CreateAsync(CreateRequest(date, date, "Europe/Moscow", 60));
         var participant = await service.CreateParticipantAsync(created.Meeting.ShortCode, "Участник", "Europe/Moscow");
 
-        await service.SaveAvailabilityAsync(
+        await availabilityService.SaveAvailabilityAsync(
             created.Meeting.ShortCode,
             created.OrganizerParticipantToken,
             [
                 new AvailabilitySelection(created.Meeting.GridCells.ElementAt(0).Id, AvailabilityStatus.Available),
                 new AvailabilitySelection(created.Meeting.GridCells.ElementAt(1).Id, AvailabilityStatus.Available)]);
-        await service.SaveAvailabilityAsync(
+        await availabilityService.SaveAvailabilityAsync(
             created.Meeting.ShortCode,
             participant.ParticipantToken,
             [
                 new AvailabilitySelection(created.Meeting.GridCells.ElementAt(1).Id, AvailabilityStatus.Available)]);
 
-        var intervals = (await service.AnalyzeIntervalsAsync(created.Meeting.ShortCode)).ToArray();
+        var intervals = (await intervalAnalysisService.AnalyzeIntervalsAsync(created.Meeting.ShortCode)).ToArray();
 
         var alternative = intervals.Where(x => !x.IsCommonAvailability).ToArray();
         Assert.Empty(alternative);
@@ -250,19 +288,19 @@ public sealed class MeetingServicePostgreSqlTests : IAsyncLifetime
                 .Select(cell => new AvailabilitySelection(cell.Id, status))
                 .ToArray();
 
-        await service.SaveAvailabilityAsync(
+        await availabilityService.SaveAvailabilityAsync(
             created.Meeting.ShortCode,
             created.OrganizerParticipantToken,
             Select(Local(startDate, TimeSpan.FromHours(17)), Local(endDate, TimeSpan.FromHours(3)), AvailabilityStatus.Available)
                 .Concat(Select(Local(endDate, TimeSpan.FromHours(17)), Local(endDate, TimeSpan.FromHours(23)), AvailabilityStatus.Available))
                 .ToArray());
-        await service.SaveAvailabilityAsync(
+        await availabilityService.SaveAvailabilityAsync(
             created.Meeting.ShortCode,
             second.ParticipantToken,
             Select(Local(startDate, TimeSpan.FromHours(15)), Local(startDate, TimeSpan.FromHours(23)), AvailabilityStatus.Available)
                 .Concat(Select(Local(endDate, TimeSpan.FromHours(16)), Local(endDate, TimeSpan.FromHours(22)), AvailabilityStatus.Available))
                 .ToArray());
-        await service.SaveAvailabilityAsync(
+        await availabilityService.SaveAvailabilityAsync(
             created.Meeting.ShortCode,
             third.ParticipantToken,
             Select(Local(startDate, TimeSpan.FromHours(13)), Local(startDate, TimeSpan.FromHours(18)), AvailabilityStatus.Available)
@@ -270,7 +308,7 @@ public sealed class MeetingServicePostgreSqlTests : IAsyncLifetime
                 .Concat(Select(Local(endDate, TimeSpan.FromHours(15.5)), Local(endDate, TimeSpan.FromHours(21)), AvailabilityStatus.IfNeeded))
                 .ToArray());
 
-        var intervals = (await service.AnalyzeIntervalsAsync(created.Meeting.ShortCode)).ToArray();
+        var intervals = (await intervalAnalysisService.AnalyzeIntervalsAsync(created.Meeting.ShortCode)).ToArray();
 
         Assert.Contains(intervals, interval =>
             !interval.IsCommonAvailability &&
@@ -314,17 +352,17 @@ public sealed class MeetingServicePostgreSqlTests : IAsyncLifetime
         var cannotAttend = await service.CreateParticipantAsync(created.Meeting.ShortCode, "Не может", "Europe/Moscow");
         var cell = created.Meeting.GridCells.OrderBy(x => x.StartTime).First();
 
-        await service.SaveAvailabilityAsync(
+        await availabilityService.SaveAvailabilityAsync(
             created.Meeting.ShortCode,
             created.OrganizerParticipantToken,
             [new AvailabilitySelection(cell.Id, AvailabilityStatus.Available)]);
-        await service.SaveAvailabilityAsync(
+        await availabilityService.SaveAvailabilityAsync(
             created.Meeting.ShortCode,
             participant.ParticipantToken,
             [new AvailabilitySelection(cell.Id, AvailabilityStatus.IfNeeded)]);
-        await service.SetNoSuitableTimeAsync(created.Meeting.ShortCode, cannotAttend.ParticipantToken, true);
+        await availabilityService.SetNoSuitableTimeAsync(created.Meeting.ShortCode, cannotAttend.ParticipantToken, true);
 
-        var analysis = await service.AnalyzeAvailabilityAsync(created.Meeting.ShortCode, created.OwnerToken);
+        var analysis = await availabilityService.AnalyzeAvailabilityAsync(created.Meeting.ShortCode, created.OwnerToken);
         var analyzedCell = Assert.Single(analysis, x => x.Cell.Id == cell.Id);
 
         Assert.Equal(1, analyzedCell.AvailableCount);

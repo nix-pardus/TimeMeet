@@ -7,9 +7,9 @@
 @using TimeMeet.Domain.Entities
 @using TimeMeet.Domain.Enums
 @inject IMeetingService MeetingService
+@inject IIntervalAnalysisService IntervalAnalysisService
 @inject IHttpContextAccessor HttpContextAccessor
 @inject NavigationManager Navigation
-@inject HttpClient Http
 @inject IJSRuntime JSRuntime
 @inject IMeetingQrCodeGenerator QrCodeGenerator
 
@@ -33,6 +33,7 @@
             <MudText Typo="Typo.h5">Вход для организатора</MudText>
             <MudText Class="mb-4">Встреча: «@_meetingTitle»</MudText>
             <EditForm Model="_passwordModel" OnValidSubmit="LoginOwnerAsync">
+                <AntiforgeryToken />
                 <DataAnnotationsValidator />
                 <MudTextField @bind-Value="_passwordModel.Password"
                               Label="Пароль"
@@ -296,7 +297,7 @@
         if (!firstRender || meeting is null)
             return;
 
-        analysis = await MeetingService.AnalyzeIntervalsAsync(ShortCode);
+        analysis = await IntervalAnalysisService.AnalyzeIntervalsAsync(ShortCode);
         await InvokeAsync(StateHasChanged);
     }
 
@@ -323,7 +324,7 @@
         try
         {
             isBusy = true;
-            analysis = await MeetingService.AnalyzeIntervalsAsync(ShortCode);
+            analysis = await IntervalAnalysisService.AnalyzeIntervalsAsync(ShortCode);
         }
         catch (Exception ex) when (
             ex is ArgumentException
@@ -375,8 +376,17 @@
     private Task CloseWithIntervalAsync(IntervalAnalysis interval) =>
         CloseAsync(interval.StartTime, interval.EndTime);
 
-    private Task CloseWithoutSelectionAsync() =>
-        CloseAsync(null, null);
+    private async Task CloseWithoutSelectionAsync()
+    {
+        if (!await JSRuntime.InvokeAsync<bool>(
+                "confirm",
+                "Вы закрываете встречу без выбранного времени. Это значит, что встреча не состоится. Продолжить?"))
+        {
+            return;
+        }
+
+        await CloseAsync(null, null);
+    }
 
     private async Task CloseAsync(DateTimeOffset? start, DateTimeOffset? end)
     {
@@ -408,7 +418,8 @@
 
         try
         {
-            var response = await Http.PostAsJsonAsync(
+            var response = await AntiforgeryApiClient.PostAsJsonAsync(
+                JSRuntime,
                 $"/api/manage/{Uri.EscapeDataString(ShortCode)}/login",
                 new OwnerLoginRequest(_passwordModel.Password));
 
@@ -427,7 +438,7 @@
                 _ => "Не удалось войти. Попробуйте ещё раз."
             };
         }
-        catch (HttpRequestException)
+        catch (JSException)
         {
             _loginError = "Ошибка сети. Попробуйте ещё раз.";
         }

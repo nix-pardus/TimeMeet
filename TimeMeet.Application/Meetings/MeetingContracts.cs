@@ -68,6 +68,31 @@ public interface ICalendarExporter
     Task<byte[]> ExportAsync(Meeting meeting, CancellationToken cancellationToken = default);
 }
 
+public interface IAvailabilityService
+{
+    Task SaveAvailabilityAsync(string shortCode, string participantToken, IReadOnlyCollection<AvailabilitySelection> selections, CancellationToken cancellationToken = default);
+    Task SetNoSuitableTimeAsync(string shortCode, string participantToken, bool value, CancellationToken cancellationToken = default);
+    Task<IReadOnlyCollection<GridCellAnalysis>> AnalyzeAvailabilityAsync(string shortCode, string ownerToken, CancellationToken cancellationToken = default);
+}
+
+public interface IIntervalAnalysisService
+{
+    Task<IReadOnlyCollection<IntervalAnalysis>> AnalyzeIntervalsAsync(string shortCode, CancellationToken cancellationToken = default);
+}
+
+public interface IParticipantIdentifier
+{
+    string CreateToken();
+}
+
+public interface IPasswordService
+{
+    string HashMeetingPassword(Meeting meeting, string password);
+    bool VerifyMeetingPassword(Meeting meeting, string passwordHash, string password);
+    string HashParticipantPassword(Participant participant, string password);
+    bool VerifyParticipantPassword(Participant participant, string passwordHash, string password);
+}
+
 public interface IMeetingQrCodeGenerator
 {
     byte[] Generate(string content);
@@ -82,10 +107,6 @@ public interface IMeetingService
     Task<CreatedParticipant> CreateParticipantAsync(string shortCode, string displayName, string timeZone, string? password = null, CancellationToken cancellationToken = default);
     Task<AuthenticatedParticipant> AuthenticateParticipantAsync(string shortCode, string displayName, string password, CancellationToken cancellationToken = default);
     Task<AuthenticatedOwner> AuthenticateOwnerAsync(string shortCode, string password, CancellationToken cancellationToken = default);
-    Task SaveAvailabilityAsync(string shortCode, string participantToken, IReadOnlyCollection<AvailabilitySelection> selections, CancellationToken cancellationToken = default);
-    Task SetNoSuitableTimeAsync(string shortCode, string participantToken, bool value, CancellationToken cancellationToken = default);
-    Task<IReadOnlyCollection<IntervalAnalysis>> AnalyzeIntervalsAsync(string shortCode, CancellationToken cancellationToken = default);
-    Task<IReadOnlyCollection<GridCellAnalysis>> AnalyzeAvailabilityAsync(string shortCode, string ownerToken, CancellationToken cancellationToken = default);
     Task CloseAsync(string shortCode, string ownerToken, DateTimeOffset? selectedStartTime, DateTimeOffset? selectedEndTime, CancellationToken cancellationToken = default);
     Task ArchiveAsync(string shortCode, string ownerToken, CancellationToken cancellationToken = default);
     Task DeleteAsync(string shortCode, string ownerToken, CancellationToken cancellationToken = default);
